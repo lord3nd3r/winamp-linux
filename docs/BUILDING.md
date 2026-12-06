@@ -97,6 +97,12 @@ MPRIS2 is enabled when Qt DBus is present. The PCM tap (`QAudioBufferOutput`) is
 
 `xcb` and `xcb-keysyms` are optional (`pkg-config`). When both are found, X11 sessions can grab the global hotkeys from Preferences. The build succeeds without them. Wayland uses the XDG GlobalShortcuts portal through Qt DBus and does not need those libraries. If neither backend is available, MPRIS media keys still work.
 
+Optical discs are optional. `ENABLE_DISC` defaults on and searches for `libcdio`, `libcdio_paranoia`, `dvdread`, `dvdnav`, and `libbluray`. Any that are missing are left out, and `-DENABLE_DISC=OFF` skips the search. The build succeeds either way. Menu items for a missing library are disabled and name that library in a tooltip.
+
+Debian and Ubuntu build packages: `libcdio-dev`, `libcdio-paranoia-dev`, `libdvdread-dev`, `libdvdnav-dev`, `libbluray-dev`.
+
+Runtime packages: `libcdio19t64` (or `libcdio19` on older releases), `libcdio-paranoia2t64` (`libcdio-paranoia2`), `libcdio-cdda2t64` (`libcdio-cdda2`), `libdvdread8t64` (`libdvdread8`), `libdvdnav4`, `libbluray2`. Audio CD playback through GStreamer also wants `gstreamer1.0-plugins-base` (the `cdda://` source). DVD and Blu-ray playback want `gstreamer1.0-plugins-ugly` and `gstreamer1.0-plugins-bad` (`dvd://`, `bluray://`). An encrypted DVD needs `libdvdcss2` already installed. A commercial Blu-ray needs `libaacs0` and a key database already installed. This project does not depend on, ship, or download either of those.
+
 ## Qt 5
 
 ```bash

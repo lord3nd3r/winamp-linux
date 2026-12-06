@@ -2,6 +2,7 @@
 #include "winamp_window.h"
 #include "tag_metadata.h"
 #include "cue_sheet.h"
+#include "disc.h"
 #include <QRandomGenerator>
 #include <QSpinBox>
 #include <QCheckBox>
@@ -538,7 +539,7 @@ void PlaylistWindow::cropSelected() {
 
 void PlaylistWindow::removeDeadFiles() {
     for (int i = tracks.size() - 1; i >= 0; i--) {
-        if (!isRemoteMediaLocation(tracks[i]) && !QFile::exists(tracks[i])) {
+        if (!isRemoteMediaLocation(tracks[i]) && !isDiscLocation(tracks[i]) && !QFile::exists(tracks[i])) {
             tracks.removeAt(i);
             if (i < trackDurations.size())
                 trackDurations.removeAt(i);
@@ -742,8 +743,9 @@ void PlaylistWindow::addTrack(const QString &filePath) {
     if (location.isEmpty()) return;
 
     bool remote = isRemoteMediaLocation(location);
+    const bool disc = isDiscLocation(location);
     QFileInfo fileInfo(location);
-    if (!remote && !fileInfo.exists()) return;
+    if (!remote && !disc && !fileInfo.exists()) return;
 
     QListWidgetItem *item = new QListWidgetItem(trackDisplayName(tracks.size(), location));
     item->setData(Qt::UserRole, location); // Store full location for drag-out
@@ -751,6 +753,15 @@ void PlaylistWindow::addTrack(const QString &filePath) {
     tracks.append(location);
     trackSpans.append(CueSpan());
     trackDurations.append(0); // Start with 0, probe async
+    if (disc) {
+        CueSpan span;
+        span.title = discLocationLabel(location);
+        trackSpans.last() = span;
+        trackDurations.last() = discLocationDurationMs(location);
+        item->setText(trackDisplayName(tracks.size() - 1, location));
+        updateTotalTimeDisplay();
+        return;
+    }
     updateTotalTimeDisplay();
 
     if (remote) return;
@@ -1570,6 +1581,14 @@ void PlaylistWindow::showContextMenu(QPoint globalPos) {
     playAct->setShortcut(QKeySequence(Qt::Key_Return));
     playAct->setEnabled(hasSelection);
     menu.addSeparator();
+    menu.setToolTipsVisible(true);
+    QAction *playCdAct = menu.addAction("Play Audio CD");
+    QAction *playDvdAct = menu.addAction("Play DVD");
+    QAction *playBrAct = menu.addAction("Play Blu-ray");
+    configureDiscMenuAction(playCdAct, DiscKind::AudioCd);
+    configureDiscMenuAction(playDvdAct, DiscKind::Dvd);
+    configureDiscMenuAction(playBrAct, DiscKind::BluRay);
+    menu.addSeparator();
 
     QAction *removeAct = menu.addAction("Remove item(s)");
     removeAct->setShortcut(QKeySequence(Qt::Key_Delete));
@@ -1635,6 +1654,9 @@ void PlaylistWindow::showContextMenu(QPoint globalPos) {
         if (row >= 0 && row < tracks.size())
             emit trackDoubleClicked(tracks[row]);
     }
+    else if (sel == playCdAct && mainWindow) mainWindow->playAudioCd();
+    else if (sel == playDvdAct && mainWindow) mainWindow->playDvd();
+    else if (sel == playBrAct && mainWindow) mainWindow->playBluRay();
     else if (sel == removeAct) removeSelected();
     else if (sel == cropAct) cropSelected();
     else if (restoreAct && sel == restoreAct) restoreLastRemoved();
@@ -1833,6 +1855,14 @@ void PlaylistWindow::showListMenu(QPoint globalPos) {
     QMenu menu;
     menu.setStyleSheet(kWinampMenuStyle);
 
+    menu.setToolTipsVisible(true);
+    QAction *playCdAct = menu.addAction("Play Audio CD");
+    QAction *playDvdAct = menu.addAction("Play DVD");
+    QAction *playBrAct = menu.addAction("Play Blu-ray");
+    configureDiscMenuAction(playCdAct, DiscKind::AudioCd);
+    configureDiscMenuAction(playDvdAct, DiscKind::Dvd);
+    configureDiscMenuAction(playBrAct, DiscKind::BluRay);
+    menu.addSeparator();
     QAction *newPl = menu.addAction("New playlist\tCtrl+N");
     QAction *openPl = menu.addAction("Open playlist...\tCtrl+O");
     QAction *savePl = menu.addAction("Save playlist...\tCtrl+S");
@@ -1840,7 +1870,10 @@ void PlaylistWindow::showListMenu(QPoint globalPos) {
     QAction *genPl = menu.addAction("Generate playlist...");
 
     QAction *selected = menu.exec(globalPos);
-    if (selected == newPl) {
+    if (selected == playCdAct && mainWindow) mainWindow->playAudioCd();
+    else if (selected == playDvdAct && mainWindow) mainWindow->playDvd();
+    else if (selected == playBrAct && mainWindow) mainWindow->playBluRay();
+    else if (selected == newPl) {
         clearPlaylist();
     } else if (selected == openPl) {
         QString fileName = QFileDialog::getOpenFileName(this, "Open Playlist", "",

@@ -83,6 +83,8 @@ add_executable(winamp
     src/cue_sheet.cpp
     src/global_hotkeys.h
     src/global_hotkeys.cpp
+    src/disc.h
+    src/disc.cpp
 )
 
 # Compiler warnings
@@ -128,6 +130,17 @@ endif()
 # uses the same system library). Without it that output just stays.
 pkg_check_modules(AVUTIL IMPORTED_TARGET libavutil)
 pkg_check_modules(XCB xcb xcb-keysyms)
+
+# Optical discs are optional. The player builds and the menu items stay
+# disabled when a library is missing. -DENABLE_DISC=OFF skips the search.
+option(ENABLE_DISC "Look for optional CD, DVD, and Blu-ray libraries" ON)
+if(ENABLE_DISC)
+    pkg_check_modules(CDIO IMPORTED_TARGET libcdio)
+    pkg_check_modules(CDIO_PARANOIA IMPORTED_TARGET libcdio_paranoia)
+    pkg_check_modules(DVDREAD IMPORTED_TARGET dvdread)
+    pkg_check_modules(DVDNAV IMPORTED_TARGET dvdnav)
+    pkg_check_modules(BLURAY IMPORTED_TARGET libbluray)
+endif()
 if(AVUTIL_FOUND)
     target_link_libraries(winamp PkgConfig::AVUTIL)
     target_compile_definitions(winamp PRIVATE HAVE_AVUTIL)
@@ -147,6 +160,49 @@ if(XCB_FOUND)
     target_include_directories(winamp PRIVATE ${XCB_INCLUDE_DIRS})
     target_link_libraries(winamp ${XCB_LIBRARIES})
 endif()
+
+function(winamp_link_disc target)
+    set(scope PRIVATE)
+    if(ARGV1 STREQUAL "PLAIN")
+        set(scope "")
+    endif()
+    if(CDIO_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::CDIO)
+        target_compile_definitions(${target} PRIVATE HAVE_CDIO)
+    endif()
+    if(CDIO_PARANOIA_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::CDIO_PARANOIA)
+        target_compile_definitions(${target} PRIVATE HAVE_CDIO_PARANOIA)
+    endif()
+    if(DVDREAD_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::DVDREAD)
+        target_compile_definitions(${target} PRIVATE HAVE_DVDREAD)
+    endif()
+    if(DVDNAV_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::DVDNAV)
+        target_compile_definitions(${target} PRIVATE HAVE_DVDNAV)
+    endif()
+    if(BLURAY_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::BLURAY)
+        target_compile_definitions(${target} PRIVATE HAVE_BLURAY)
+    endif()
+endfunction()
+if(CDIO_FOUND)
+    message(STATUS "libcdio found - audio CD TOC")
+endif()
+if(CDIO_PARANOIA_FOUND)
+    message(STATUS "libcdio_paranoia found - CD audio reading")
+endif()
+if(DVDREAD_FOUND)
+    message(STATUS "libdvdread found - DVD")
+endif()
+if(DVDNAV_FOUND)
+    message(STATUS "libdvdnav found - DVD chapters")
+endif()
+if(BLURAY_FOUND)
+    message(STATUS "libbluray found - Blu-ray")
+endif()
+winamp_link_disc(winamp PLAIN)
 
 configure_file(packaging/linux/winamp.metainfo.xml.in
                packaging/linux/winamp.metainfo.xml
@@ -181,6 +237,7 @@ add_executable(playlist_tests
     tests/test_playlist.cpp
     src/playlist.cpp
     src/cue_sheet.cpp
+    src/disc.cpp
     src/equalizer.cpp
     src/preferences.cpp
     src/video.cpp
@@ -202,6 +259,7 @@ target_link_libraries(playlist_tests PRIVATE
 if(QT_PACKAGE STREQUAL "Qt6")
     target_link_libraries(playlist_tests PRIVATE Qt6::OpenGLWidgets)
 endif()
+winamp_link_disc(playlist_tests)
 add_test(NAME playlist_test COMMAND playlist_tests)
 
 add_executable(playback_tests
@@ -218,6 +276,7 @@ add_executable(playback_tests
     src/milkdrop.h
     src/cue_sheet.cpp
     src/global_hotkeys.cpp
+    src/disc.cpp
 )
 target_link_libraries(playback_tests PRIVATE
     ${QT_PACKAGE}::Core
@@ -244,6 +303,7 @@ if(XCB_FOUND)
     target_include_directories(playback_tests PRIVATE ${XCB_INCLUDE_DIRS})
     target_link_libraries(playback_tests PRIVATE ${XCB_LIBRARIES})
 endif()
+winamp_link_disc(playback_tests)
 add_test(NAME playback_test COMMAND playback_tests)
 
 add_executable(tag_metadata_tests

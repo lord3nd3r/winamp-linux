@@ -12,7 +12,9 @@
 #include <QRandomGenerator>
 #include <QMessageBox>
 #include <QFileDialog>
+#include <QInputDialog>
 #include <QMouseEvent>
+#include <QUrlQuery>
 #include <QApplication>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
@@ -36,6 +38,7 @@
 #include "modern_skin.h"
 #include "playlist.h"
 #include "cue_sheet.h"
+#include "disc.h"
 #include "global_hotkeys.h"
 #include "equalizer.h"
 #include "video.h"
@@ -255,10 +258,13 @@ public:
             timer->stop();
         if (scrollTimer)
             scrollTimer->stop();
-        if (player)
+        if (player) {
             QObject::disconnect(player, nullptr, this, nullptr);
+            waSetSource(player, QUrl());
+        }
         if (nextPlayer)
             QObject::disconnect(nextPlayer, nullptr, this, nullptr);
+        releaseCdPcm();
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
         // QAudioBufferOutput keeps a raw QMediaPlayer*, and ~QMediaPlayer
         // does not clear it. After a gapless swap the buffer points at a
@@ -507,6 +513,8 @@ public slots:
     // Next button, B key, tray, MPRIS, plugins, TUI and end-of-track.
     void playNext() {
         cancelCrossfade();
+        if (seekDiscChapter(1))
+            return;
         if (retiring || !playlistWindow) return;
         int count = playlistWindow->trackCount();
         if (count == 0) return;
@@ -531,6 +539,8 @@ public slots:
     // stays put, the same way Next on the last track does.
     void playPrevious() {
         cancelCrossfade();
+        if (seekDiscChapter(-1))
+            return;
         if (retiring || !playlistWindow) return;
         int count = playlistWindow->trackCount();
         if (count == 0) return;
@@ -2337,6 +2347,14 @@ protected:
         QAction *playFileAct = playMenu->addAction("Play file...\tL");
         QAction *playLocAct = playMenu->addAction("Play location...\tCtrl+L");
         playMenu->addSeparator();
+        playMenu->setToolTipsVisible(true);
+        QAction *playCdAct = playMenu->addAction("Play Audio CD");
+        QAction *playDvdAct = playMenu->addAction("Play DVD");
+        QAction *playBrAct = playMenu->addAction("Play Blu-ray");
+        configureDiscMenuAction(playCdAct, DiscKind::AudioCd);
+        configureDiscMenuAction(playDvdAct, DiscKind::Dvd);
+        configureDiscMenuAction(playBrAct, DiscKind::BluRay);
+        playMenu->addSeparator();
         
         // -- Recent files submenu --
         QMenu *recentMenu = playMenu->addMenu("Recent files");
@@ -2470,6 +2488,9 @@ protected:
         
         if (sel == playFileAct) onPlayFile();
         else if (sel == playLocAct) onPlayLocation();
+        else if (sel == playCdAct) playAudioCd();
+        else if (sel == playDvdAct) playDvd();
+        else if (sel == playBrAct) playBluRay();
         else if (sel == addBmAct) onAddBookmark();
         else if (sel == aotAct) onToggleAlwaysOnTop(sel->isChecked());
         else if (sel == dsizeAct) onToggleDoubleSize();
@@ -3141,6 +3162,8 @@ protected:
         if (!videoWindow)
             return;
         videoWindow->setHasVideo(hasVideo);
+        if (!hasVideo && discChapterNav)
+            return;
         if (hasVideo) {
             videoWindow->show();
             videoWindow->raise();
@@ -3348,6 +3371,11 @@ protected:
             }
         }
         const QString nextFile = playlistWindow->trackAt(nextIdx);
+        const int playingIdx = playlistWindow->playingTrackIndex();
+        if (isDiscLocation(nextFile) || (playingIdx >= 0 && isDiscLocation(playlistWindow->trackAt(playingIdx)))) {
+            clearNext();
+            return;
+        }
         if (QFile::exists(nextFile))
             waSetSource(nextPlayer, QUrl::fromLocalFile(nextFile));
         else if (isRemoteMediaLocation(nextFile))
@@ -3357,12 +3385,23 @@ protected:
     }
     
 public:
+    void playAudioCd() { startDisc(DiscKind::AudioCd); }
+    void playDvd() { startDisc(DiscKind::Dvd); }
+    void playBluRay() { startDisc(DiscKind::BluRay); }
+
     void playTrack(const QString &fileName) {
         cancelCrossfade();
         if (retiring || fileName.isEmpty()) return;
         // Drop in-flight DNS from the previous track before starting this one.
         // playUrl / playFile bump the generation again for their own callbacks.
         ++playbackGeneration;
+        if (isDiscLocation(fileName)) {
+            playDiscLocation(fileName);
+            return;
+        }
+        discChapterNav = false;
+        discChaptersMs.clear();
+        releaseCdPcm();
         if (isRemoteMediaLocation(fileName)) {
             if (playlistWindow)
                 playlistWindow->notePlayingTrack(fileName);
@@ -3831,6 +3870,191 @@ private:
     bool fadeOnStopPause = false;
     bool easyMove = false;
     GlobalHotkeys *hotkeys = nullptr;
+    QIODevice *cdPcm = nullptr;
+    QVector<qint64> discChaptersMs;
+    bool discChapterNav = false;
+    bool discErrorShown = false;
+
+    void releaseCdPcm() {
+        if (!cdPcm)
+            return;
+        cdPcm->close();
+        delete cdPcm;
+        cdPcm = nullptr;
+    }
+
+    bool seekDiscChapter(int direction) {
+        if (!discChapterNav || !player || discChaptersMs.size() < 2)
+            return false;
+        const qint64 pos = player->position();
+        int current = 0;
+        for (int i = 0; i < discChaptersMs.size(); ++i) {
+            if (discChaptersMs[i] <= pos + 400)
+                current = i;
+        }
+        const int next = current + direction;
+        if (next < 0 || next >= discChaptersMs.size())
+            return false;
+        player->setPosition(discChaptersMs[next]);
+        return true;
+    }
+
+    QString pickOpticalDrive(const QString &title) {
+        const QList<OpticalDrive> drives = opticalDrives();
+        if (drives.isEmpty()) {
+            QMessageBox::information(this, title, "No optical drive was found.");
+            return QString();
+        }
+        if (drives.size() == 1)
+            return drives[0].device;
+        QStringList labels;
+        for (const OpticalDrive &drive : drives)
+            labels << drive.device;
+        bool ok = false;
+        const QString choice = QInputDialog::getItem(this, title, "Drive:", labels, 0, false, &ok);
+        if (!ok)
+            return QString();
+        return choice;
+    }
+
+    void enqueueDiscRows(const QList<DiscPlaylistRow> &rows) {
+        if (!playlistWindow || rows.isEmpty())
+            return;
+        const int first = playlistWindow->trackCount();
+        for (const DiscPlaylistRow &row : rows)
+            playlistWindow->addTrack(row.location);
+        playlistWindow->setCurrentTrackIndex(first);
+        playTrack(playlistWindow->trackAt(first));
+    }
+
+    void startDisc(DiscKind kind) {
+        const DiscSupport support = discSupport();
+        const QString title = kind == DiscKind::AudioCd ? QStringLiteral("Play Audio CD")
+                            : kind == DiscKind::Dvd ? QStringLiteral("Play DVD")
+                                                    : QStringLiteral("Play Blu-ray");
+        if ((kind == DiscKind::AudioCd && !support.audioCd) ||
+            (kind == DiscKind::Dvd && !support.dvd) ||
+            (kind == DiscKind::BluRay && !support.bluray))
+            return;
+        const QString device = pickOpticalDrive(title);
+        if (device.isEmpty())
+            return;
+        if (kind == DiscKind::AudioCd) {
+            const AudioCdDisc cd = readAudioCd(device);
+            if (!cd.ok) {
+                QMessageBox::warning(this, title, cd.message);
+                return;
+            }
+            const QList<DiscPlaylistRow> rows = playlistFromAudioCd(device, cd.tracks);
+            if (rows.isEmpty()) {
+                QMessageBox::warning(this, title, "This disc has no audio tracks.");
+                return;
+            }
+            enqueueDiscRows(rows);
+            return;
+        }
+        const VideoDisc video = openVideoDisc(kind, device);
+        if (!video.ok) {
+            QMessageBox::warning(this, title, video.message);
+            return;
+        }
+        DiscPlaylistRow row;
+        QUrl url;
+        url.setScheme(kind == DiscKind::BluRay ? QStringLiteral("bluray") : QStringLiteral("dvd"));
+        url.setHost(QStringLiteral("local"));
+        QUrlQuery query;
+        query.addQueryItem(QStringLiteral("dev"), device);
+        query.addQueryItem(QStringLiteral("title"), video.label);
+        query.addQueryItem(QStringLiteral("play"), video.backendUrl);
+        url.setQuery(query);
+        row.location = url.toString(QUrl::FullyEncoded);
+        row.label = video.label;
+        discChaptersMs = video.chaptersMs;
+        discChapterNav = video.chaptersMs.size() > 1;
+        enqueueDiscRows({row});
+    }
+
+    void playDiscLocation(const QString &location) {
+        if (playlistWindow)
+            playlistWindow->notePlayingTrack(location);
+        currentFile = location;
+        discErrorShown = false;
+        mediaBitrate = 0;
+        mediaSampleRate = 0;
+        mediaChannels = 0;
+        activeCueStartMs = 0;
+        activeCueEndMs = -1;
+        cueSeekPending = false;
+        cueAtEnd = false;
+        metaTitle = discLocationLabel(location);
+        if (isCdTrackLocation(location)) {
+            discChapterNav = false;
+            discChaptersMs.clear();
+            const CdTrackRef ref = parseCdTrackUrl(location);
+            if (!ref.ok) {
+                QMessageBox::warning(this, "Play Audio CD", "This CD track entry is incomplete.");
+                return;
+            }
+            mediaBitrate = 1411;
+            mediaSampleRate = 44100;
+            mediaChannels = 2;
+            if (player)
+                waSetSource(player, QUrl());
+            releaseCdPcm();
+            if (cdPrefersCddaUri(ref.device)) {
+                waSetSource(player, QUrl(QStringLiteral("cdda://%1").arg(ref.track)));
+            } else {
+                QString error;
+                QIODevice *stream = openCdPcmStream(ref.device, ref.startLsn, ref.lengthLsn, &error);
+                if (!stream) {
+                    QMessageBox::warning(this, "Play Audio CD",
+                        error.isEmpty() ? QStringLiteral("Could not read this CD track.") : error);
+                    return;
+                }
+                cdPcm = stream;
+                waSetNetworkStream(player, cdPcm, QUrl(QStringLiteral("cdtrack://audio.wav")));
+            }
+            player->play();
+            updateTrayTooltip();
+            update();
+            return;
+        }
+        if (player)
+            waSetSource(player, QUrl());
+        releaseCdPcm();
+        QString backend = QUrlQuery(QUrl(location)).queryItemValue(QStringLiteral("play"), QUrl::FullyDecoded);
+        if (discChaptersMs.isEmpty()) {
+            const VideoDisc video = openVideoDisc(videoDiscKind(location), queryDevice(location));
+            if (!video.ok) {
+                discChapterNav = false;
+                QMessageBox::warning(this, "Disc", video.message);
+                return;
+            }
+            discChaptersMs = video.chaptersMs;
+            if (!video.label.isEmpty())
+                metaTitle = video.label;
+            if (!video.backendUrl.isEmpty())
+                backend = video.backendUrl;
+        }
+        discChapterNav = discChaptersMs.size() > 1;
+        if (backend.isEmpty()) {
+            QMessageBox::warning(this, "Disc", "This disc entry has no playback URL.");
+            return;
+        }
+        waSetSource(player, QUrl(backend));
+        player->play();
+        if (videoWindow) {
+            videoWindow->setHasVideo(true);
+            videoWindow->show();
+            videoWindow->raise();
+        }
+        updateTrayTooltip();
+        update();
+    }
+
+    static QString queryDevice(const QString &location) {
+        return QUrlQuery(QUrl(location)).queryItemValue(QStringLiteral("dev"), QUrl::FullyDecoded);
+    }
 
     void handleGlobalHotkey(int action) {
         switch (action) {

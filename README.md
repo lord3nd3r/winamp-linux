@@ -38,6 +38,7 @@ Drop files, load a `.wsz`, and hit play. Qt 6 (Qt 5 still builds) talks to GStre
 
 - **Skins.** Classic bitmaps from a folder or `.wsz` / `.zip` / `.wal`. The skin you pick is remembered. A missing file falls back to the built-in default.
 - **Playlist.** `.m3u`, `.m3u8`, `.pls`, and `.cue`. A cue sheet becomes one row per track. A matching `.cue` next to an audio file is used the same way. Footer time is the sum of local lengths from TagLib.
+- **Discs.** Play Audio CD, Play DVD, and Play Blu-ray, when the matching libraries were found at build time. An audio CD becomes one playlist row per track (CD-Text when the disc has it) and plays through the normal player. DVD and Blu-ray open the main title in the video window. Encrypted discs need libdvdcss or AACS keys already on the system. The player does not include decryption software or keys. Without the libraries the menu items stay disabled.
 - **Ticker.** Bitmap font for ASCII. A title the bitmap cannot draw (Cyrillic, for example) scrolls in a small system font.
 - **EQ.** 10 bands plus preamp (George Yohng’s EQ10) when the PCM tap is on.
 - **Shuffle / repeat.** Repeat cycles off → all → one. Previous follows the same wrap as Next.

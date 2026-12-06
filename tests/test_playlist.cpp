@@ -11,6 +11,7 @@
 #include "../src/playlist.h"
 #include "../src/equalizer.h"
 #include "../src/cue_sheet.h"
+#include "../src/disc.h"
 
 static void appendU16(QByteArray *b, quint16 v) {
     b->append(char(v & 0xff));
@@ -128,6 +129,7 @@ private slots:
     void testSkinResolveAndBitmapFont();
     void testSkinArchiveNestedAndRefresh();
     void testCueParserAndBoundaries();
+    void testDiscTocMapping();
 
 private:
     void assertRowsMatchTracks(PlaylistWindow &playlist) const;
@@ -825,6 +827,48 @@ void TestPlaylist::testCueParserAndBoundaries() {
     QCOMPARE(restored.spanAt(0).endMs, qint64(1000));
     QCOMPARE(restored.spanAt(1).startMs, qint64(1000));
     QCOMPARE(restored.spanAt(0).title, playlist.spanAt(0).title);
+}
+
+void TestPlaylist::testDiscTocMapping() {
+    DiscTocTrack first;
+    first.number = 1;
+    first.startLsn = 0;
+    first.lengthLsn = 75;
+    first.title = QStringLiteral("Rock & Roll");
+    first.performer = QStringLiteral("Ada");
+    DiscTocTrack second;
+    second.number = 2;
+    second.startLsn = 75;
+    second.lengthLsn = 150;
+    DiscTocTrack empty;
+    empty.number = 3;
+    empty.lengthLsn = 0;
+    empty.title = QStringLiteral("Skip");
+    const QList<DiscPlaylistRow> rows = playlistFromAudioCd(
+        QStringLiteral("/dev/sr0"), {first, second, empty});
+    QCOMPARE(rows.size(), 2);
+    QCOMPARE(rows[0].label, QStringLiteral("Ada - Rock & Roll"));
+    QCOMPARE(rows[0].durationMs, qint64(1000));
+    QCOMPARE(rows[1].label, QStringLiteral("Track 02"));
+    QCOMPARE(rows[1].durationMs, qint64(2000));
+    QCOMPARE(discSectorsToMs(75 * 60), qint64(60000));
+
+    const CdTrackRef ref = parseCdTrackUrl(rows[0].location);
+    QVERIFY(ref.ok);
+    QCOMPARE(ref.device, QStringLiteral("/dev/sr0"));
+    QCOMPARE(ref.track, 1);
+    QCOMPARE(ref.startLsn, 0);
+    QCOMPARE(ref.lengthLsn, 75);
+    QCOMPARE(ref.label, rows[0].label);
+    QVERIFY(isCdTrackLocation(rows[0].location));
+    QVERIFY(isDiscLocation(rows[0].location));
+    QVERIFY(!isVideoDiscLocation(rows[0].location));
+
+    const CdTrackRef secondRef = parseCdTrackUrl(rows[1].location);
+    QCOMPARE(secondRef.startLsn, 75);
+    QCOMPARE(secondRef.lengthLsn, 150);
+    QCOMPARE(discLocationDurationMs(rows[1].location), qint64(2000));
+    QCOMPARE(discLocationLabel(rows[1].location), QStringLiteral("Track 02"));
 }
 
 QTEST_MAIN(TestPlaylist)
