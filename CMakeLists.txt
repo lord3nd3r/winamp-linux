@@ -79,6 +79,10 @@ add_executable(winamp
     src/python_plugin.cpp
     src/tui.h
     src/tui.cpp
+    src/cue_sheet.h
+    src/cue_sheet.cpp
+    src/global_hotkeys.h
+    src/global_hotkeys.cpp
 )
 
 # Compiler warnings
@@ -123,6 +127,7 @@ endif()
 # Optional: libavutil lets us quiet FFmpeg's own stderr chatter (Qt's FFmpeg backend
 # uses the same system library). Without it that output just stays.
 pkg_check_modules(AVUTIL IMPORTED_TARGET libavutil)
+pkg_check_modules(XCB xcb xcb-keysyms)
 if(AVUTIL_FOUND)
     target_link_libraries(winamp PkgConfig::AVUTIL)
     target_compile_definitions(winamp PRIVATE HAVE_AVUTIL)
@@ -136,6 +141,11 @@ if(QT_PACKAGE STREQUAL "Qt6" AND ${QT_DBUS_FOUND_VAR})
         ${QT_PACKAGE}::DBus
     )
     target_compile_definitions(winamp PRIVATE QT_DBUS_LIB)
+endif()
+if(XCB_FOUND)
+    target_compile_definitions(winamp PRIVATE HAVE_XCB_HOTKEYS)
+    target_include_directories(winamp PRIVATE ${XCB_INCLUDE_DIRS})
+    target_link_libraries(winamp ${XCB_LIBRARIES})
 endif()
 
 configure_file(packaging/linux/winamp.metainfo.xml.in
@@ -170,6 +180,7 @@ add_test(NAME eq_dsp_test COMMAND winamp_tests)
 add_executable(playlist_tests
     tests/test_playlist.cpp
     src/playlist.cpp
+    src/cue_sheet.cpp
     src/equalizer.cpp
     src/preferences.cpp
     src/video.cpp
@@ -205,6 +216,8 @@ add_executable(playback_tests
     src/media_library.h
     src/mpris2_adaptors.h
     src/milkdrop.h
+    src/cue_sheet.cpp
+    src/global_hotkeys.cpp
 )
 target_link_libraries(playback_tests PRIVATE
     ${QT_PACKAGE}::Core
@@ -225,6 +238,11 @@ endif()
 if(QT_PACKAGE STREQUAL "Qt6" AND ${QT_DBUS_FOUND_VAR})
     target_link_libraries(playback_tests PRIVATE ${QT_PACKAGE}::DBus)
     target_compile_definitions(playback_tests PRIVATE QT_DBUS_LIB)
+endif()
+if(XCB_FOUND)
+    target_compile_definitions(playback_tests PRIVATE HAVE_XCB_HOTKEYS)
+    target_include_directories(playback_tests PRIVATE ${XCB_INCLUDE_DIRS})
+    target_link_libraries(playback_tests PRIVATE ${XCB_LIBRARIES})
 endif()
 add_test(NAME playback_test COMMAND playback_tests)
 

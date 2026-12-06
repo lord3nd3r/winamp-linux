@@ -35,6 +35,8 @@
 #include "preferences.h"
 #include "modern_skin.h"
 #include "playlist.h"
+#include "cue_sheet.h"
+#include "global_hotkeys.h"
 #include "equalizer.h"
 #include "video.h"
 #include "milkdrop.h"
@@ -161,6 +163,10 @@ public:
         playlistWindow = new PlaylistWindow(this);
         connect(playlistWindow, &PlaylistWindow::trackDoubleClicked, this, &WinampWindow::playTrack);
         eqWindow = new EqualizerWindow(this);
+        hotkeys = new GlobalHotkeys(this);
+        connect(hotkeys, &GlobalHotkeys::triggered, this, [this](int action) {
+            handleGlobalHotkey(action);
+        });
 
         // Tray Exit, MPRIS Quit, and the terminal UI call QApplication::quit()
         // without closing this window, so closeEvent never runs. aboutToQuit
@@ -277,9 +283,32 @@ public:
         delete mediaLibraryWindow;
     }
 
+    bool openCueSheet(const QString &cuePath) {
+        if (!playlistWindow)
+            return false;
+        CueSheet sheet;
+        if (!loadCueSheetFile(cuePath, &sheet))
+            return false;
+        const int first = playlistWindow->trackCount();
+        if (playlistWindow->addCueTracks(sheet) <= 0)
+            return false;
+        playlistWindow->setCurrentTrackIndex(first);
+        playTrack(playlistWindow->trackAt(first));
+        return true;
+    }
+
     void playFile(const QString &file) {
         if (retiring || file.isEmpty() || !QFile::exists(file))
             return;
+        if (isCuePath(file)) {
+            openCueSheet(file);
+            return;
+        }
+        const QString beside = matchingCueForAudio(file);
+        if (!beside.isEmpty()) {
+            openCueSheet(beside);
+            return;
+        }
         const quint64 generation = ++playbackGeneration;
         if (isPlaylistPath(file)) {
             resolveLocalPlaylistFile(file, 0, generation, std::make_shared<bool>(false));
@@ -372,16 +401,43 @@ public slots:
     PlaylistWindow *getPlaylistWindow() { return playlistWindow; }
 
     // Seek bar thumb position: follows the mouse while dragging, else the player.
-    qint64 shownPosition() const { return seekDragPos >= 0 ? seekDragPos : player->position(); }
+    // Length and position of the current cue range, or the whole file when
+    // the row is not a cue track. seekDragPos is stored in that same range.
+    qint64 trackLengthMs() const {
+        if (!player)
+            return 0;
+        const qint64 fileEnd = activeCueEndMs >= 0 ? activeCueEndMs : player->duration();
+        return qMax(qint64(0), fileEnd - activeCueStartMs);
+    }
+    bool cueEndReached(qint64 position) const {
+        return activeCueEndMs >= 0 && position >= activeCueEndMs;
+    }
+    qint64 shownPosition() const {
+        if (seekDragPos >= 0)
+            return seekDragPos;
+        if (!player)
+            return 0;
+        qint64 rel = player->position() - activeCueStartMs;
+        if (rel < 0)
+            rel = 0;
+        const qint64 len = trackLengthMs();
+        if (len > 0 && rel > len)
+            rel = len;
+        return rel;
+    }
     void commitSeekDrag() {
-        if (seekDragPos >= 0) player->setPosition(seekDragPos);
+        if (seekDragPos >= 0 && player)
+            player->setPosition(activeCueStartMs + seekDragPos);
         seekDragPos = -1;
     }
     // Classic posbar: 248px track, 29px thumb (219px travel); shade bar: 17px track at
     // x=226, 3px thumb (14px travel). Either way, grab the thumb by its centre.
     qint64 classicSeekPos(int x) const {
-        if (shadeMode) return (qint64)qBound(0, x - 227, 14) * player->duration() / 14;
-        return (qint64)qBound(0, x - 16 - 14, 219) * player->duration() / 219;
+        const qint64 len = trackLengthMs();
+        if (len <= 0)
+            return 0;
+        if (shadeMode) return (qint64)qBound(0, x - 227, 14) * len / 14;
+        return (qint64)qBound(0, x - 16 - 14, 219) * len / 219;
     }
 
     // Balance slider: 38px track at x=177, 14px thumb (24px travel), grabbed by its centre.
@@ -878,8 +934,8 @@ public:
         
         // ---- Timer (x=20, y=16 within display) ----
         qint64 displayMs;
-        if (showRemainingTime && player->duration() > 0)
-            displayMs = player->duration() - shownPosition();
+        if (showRemainingTime && trackLengthMs() > 0)
+            displayMs = trackLengthMs() - shownPosition();
         else
             displayMs = shownPosition();
         
@@ -889,7 +945,7 @@ public:
         
         // Format: "MM:SS" or "-MM:SS"
         QString timeStr;
-        if (showRemainingTime && player->duration() > 0)
+        if (showRemainingTime && trackLengthMs() > 0)
             timeStr = QString("-%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
         else
             timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
@@ -1001,8 +1057,8 @@ public:
         if (!seekRight.isNull()) p.drawPixmap(seekRect.right() - 10, seekRect.y(), seekRight);
         
         // Seek thumb position
-        if (player->duration() > 0) {
-            double seekFrac = (double)shownPosition() / player->duration();
+        if (trackLengthMs() > 0) {
+            double seekFrac = (double)shownPosition() / trackLengthMs();
             QPixmap seekThumb = modernSkin.getBitmap(modernDraggingSeek ? "player.button.seek.pressed" :
                 (modernSeekRect().contains(mapFromGlobal(QCursor::pos())) ? "player.button.seek.hover" : "player.button.seek"));
             if (!seekThumb.isNull()) {
@@ -1751,8 +1807,8 @@ protected:
         
         if (!numberBitmap.isNull()) {
             qint64 displayMs;
-            if (showRemainingTime && player->duration() > 0) {
-                displayMs = player->duration() - shownPosition();
+            if (showRemainingTime && trackLengthMs() > 0) {
+                displayMs = trackLengthMs() - shownPosition();
                 // Minus: nums_ex.bmp's 12th glyph, else the middle bar of numbers.bmp's "2"
                 if (numberBitmap.width() >= 108)
                     p.drawPixmap(36, 26, numberBitmap, 99, 0, 9, 13);
@@ -1914,8 +1970,8 @@ protected:
         // Position bar
         if (!bmp.posbar.isNull()) {
             p.drawPixmap(16, 72, bmp.posbar, 0, 0, 248, 10);
-            if (player->duration() > 0) {
-                int thumbX = 16 + qBound(0, (int)(shownPosition() * 219 / player->duration()), 219);
+            if (trackLengthMs() > 0) {
+                int thumbX = 16 + qBound(0, (int)(shownPosition() * 219 / trackLengthMs()), 219);
                 int thumbSrcX = isDraggingPos ? 278 : 248;
                 p.drawPixmap(thumbX, 72, bmp.posbar, thumbSrcX, 0, 29, 10);
             }
@@ -1964,7 +2020,7 @@ protected:
         }
 
         if (!bmp.text.isNull()) {
-            qint64 ms = showRemainingTime ? player->duration() - shownPosition() : shownPosition();
+            qint64 ms = showRemainingTime ? trackLengthMs() - shownPosition() : shownPosition();
             int secs = (int)(qMax<qint64>(0, ms) / 1000);
             QString t = QString("%1%2%3")
                 .arg(showRemainingTime ? '-' : ' ')
@@ -1977,9 +2033,9 @@ protected:
             }
         }
 
-        if (!bmp.titlebar.isNull() && player->duration() > 0) {
+        if (!bmp.titlebar.isNull() && trackLengthMs() > 0) {
             p.drawPixmap(226, 4, bmp.titlebar, 0, 36, 17, 7);
-            int frac = qBound(0, (int)(shownPosition() * 14 / player->duration()), 14);   // 17px track, 3px thumb
+            int frac = qBound(0, (int)(shownPosition() * 14 / trackLengthMs()), 14);   // 17px track, 3px thumb
             p.drawPixmap(226 + frac, 4, bmp.titlebar, 20, 36, 3, 7);
         }
     }
@@ -2176,7 +2232,8 @@ protected:
                         } else {
                             jumpMs = timeStr.toInt() * 1000;
                         }
-                        player->setPosition(qBound(0LL, jumpMs, player->duration()));
+                        const qint64 len = trackLengthMs();
+                        player->setPosition(activeCueStartMs + qBound(qint64(0), jumpMs, len > 0 ? len : jumpMs));
                     }
                 } else {
                     // J = Jump to file (classic Winamp)
@@ -2219,10 +2276,11 @@ protected:
                 }
                 break;
             case Qt::Key_Left:
-                player->setPosition(qMax(0LL, player->position() - 5000));
+                player->setPosition(qMax(activeCueStartMs, player->position() - 5000));
                 break;
             case Qt::Key_Right:
-                player->setPosition(qMin(player->duration(), player->position() + 5000));
+                player->setPosition(qMin(activeCueEndMs >= 0 ? activeCueEndMs : player->duration(),
+                                         player->position() + 5000));
                 break;
             case Qt::Key_Up:
                 volume = qMin(255, volume + 10);
@@ -2438,7 +2496,8 @@ protected:
                 } else {
                     jumpMs = timeStr.toInt() * 1000;
                 }
-                player->setPosition(qBound(0LL, jumpMs, player->duration()));
+                const qint64 len = trackLengthMs();
+                player->setPosition(activeCueStartMs + qBound(qint64(0), jumpMs, len > 0 ? len : jumpMs));
             }
         }
         else if (sel == jumpFileAct) onJumpToFile();
@@ -2521,10 +2580,10 @@ protected:
             
             // Check seek bar
             QRect seekR = modernSeekRect();
-            if (seekR.contains(x, y) && player->duration() > 0) {
+            if (seekR.contains(x, y) && trackLengthMs() > 0) {
                 modernDraggingSeek = true;
                 double frac = qBound(0.0, (double)(x - seekR.x()) / seekR.width(), 1.0);
-                seekDragPos = (qint64)(frac * player->duration());
+                seekDragPos = (qint64)(frac * trackLengthMs());
                 update();
                 return;
             }
@@ -2643,7 +2702,7 @@ protected:
             if (shadeMode) {
                 int btnId = getButtonAt(x, y);
                 if (btnId >= 0) { pressedButton = btnId; return; }
-                if (x >= 226 && x < 243 && player->duration() > 0) { // Mini position bar
+                if (x >= 226 && x < 243 && trackLengthMs() > 0) { // Mini position bar
                     isDraggingPos = true;
                     seekDragPos = classicSeekPos(x);
                     update();
@@ -2727,7 +2786,7 @@ protected:
         }
         
         // Position bar: (16,72) to (264,82)
-        if (x >= 16 && x <= 264 && y >= 72 && y <= 82 && player->duration() > 0) {
+        if (x >= 16 && x <= 264 && y >= 72 && y <= 82 && trackLengthMs() > 0) {
             isDraggingPos = true;
             seekDragPos = classicSeekPos(x);
             update();
@@ -2751,10 +2810,10 @@ protected:
         // ---- Modern skin mouse move ----
         if (isModernSkin) {
             // Seek drag
-            if (modernDraggingSeek && player->duration() > 0) {
+            if (modernDraggingSeek && trackLengthMs() > 0) {
                 QRect seekR = modernSeekRect();
                 double frac = qBound(0.0, (double)(x - seekR.x()) / seekR.width(), 1.0);
-                seekDragPos = (qint64)(frac * player->duration());
+                seekDragPos = (qint64)(frac * trackLengthMs());
                 update();
                 return;
             }
@@ -2848,7 +2907,7 @@ protected:
         }
         
         // Position drag
-        if (isDraggingPos && player->duration() > 0) {
+        if (isDraggingPos && trackLengthMs() > 0) {
             seekDragPos = classicSeekPos(x);
             update();
         }
@@ -2983,6 +3042,10 @@ protected:
         QString fileName = QFileDialog::getOpenFileName(this, "Open Audio File", "",
             kAudioFileFilter);
         if (!fileName.isEmpty()) {
+            if (isCuePath(fileName) || !matchingCueForAudio(fileName).isEmpty()) {
+                openCueSheet(isCuePath(fileName) ? fileName : matchingCueForAudio(fileName));
+                return;
+            }
             currentFile = fileName;
             waSetSource(player, QUrl::fromLocalFile(fileName));
             player->play();
@@ -3012,6 +3075,8 @@ protected:
                         QStringList files = dir.entryList(filters, QDir::Files, QDir::Name);
                         for (const QString &f : files)
                             playlistWindow->addTrack(dir.absoluteFilePath(f));
+                    } else if (isCuePath(path) || !matchingCueForAudio(path).isEmpty()) {
+                        openCueSheet(isCuePath(path) ? path : matchingCueForAudio(path));
                     } else {
                         playlistWindow->addTrack(path);
                     }
@@ -3020,7 +3085,8 @@ protected:
             // Play the first dropped file
             if (!urls.isEmpty()) {
                 QString firstPath = urls.first().toLocalFile();
-                if (!firstPath.isEmpty() && QFileInfo(firstPath).isFile()) {
+                if (!firstPath.isEmpty() && QFileInfo(firstPath).isFile() &&
+                    !isCuePath(firstPath) && matchingCueForAudio(firstPath).isEmpty()) {
                     playFile(firstPath);
                 }
             }
@@ -3050,6 +3116,12 @@ protected:
                 applyVideoAvailability(hasVideo);
         });
         connect(p, &QMediaPlayer::mediaStatusChanged, this, [this, p](QMediaPlayer::MediaStatus status) {
+            if (cueSeekPending && p == player && activeCueStartMs > 0 &&
+                (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia ||
+                 status == QMediaPlayer::BufferingMedia)) {
+                player->setPosition(activeCueStartMs);
+                cueSeekPending = false;
+            }
             handleActiveMediaStatus(p, status);
         });
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -3176,7 +3248,8 @@ protected:
         }
 
         if (repeatOn && repeatTrack) {
-            player->setPosition(0);
+            cueAtEnd = false;
+            player->setPosition(activeCueStartMs);
             player->play();
             return;
         }
@@ -3210,6 +3283,15 @@ protected:
                 const QString fromList = playlistWindow->trackAt(nextIdx);
                 currentFile = !fromList.isEmpty() ? fromList : loc;
                 playlistWindow->notePlayingTrack(currentFile);
+                const CueSpan span = playlistWindow->spanAt(nextIdx);
+                activeCueStartMs = span.startMs;
+                activeCueEndMs = span.endMs;
+                cueAtEnd = false;
+                cueSeekPending = span.startMs > 0;
+                if (cueSeekPending && player->mediaStatus() != QMediaPlayer::LoadingMedia)
+                    player->setPosition(span.startMs);
+                if (!span.title.isEmpty())
+                    metaTitle = span.title;
             } else if (!loc.isEmpty()) {
                 currentFile = loc;
             }
@@ -3311,9 +3393,29 @@ public:
             if (eqWindow && eqWindow->isAutoEnabled()) {
                 eqWindow->autoLoadPreset(fileName);
             }
-            
+
+            qint64 cueStart = 0;
+            qint64 cueEnd = -1;
+            if (playlistWindow) {
+                int idx = playlistWindow->currentTrackIndex();
+                if (idx < 0 || playlistWindow->trackAt(idx) != fileName)
+                    idx = playlistWindow->allTracks().indexOf(fileName);
+                if (idx >= 0) {
+                    const CueSpan span = playlistWindow->spanAt(idx);
+                    cueStart = span.startMs;
+                    cueEnd = span.endMs;
+                    if (!span.title.isEmpty())
+                        metaTitle = span.title;
+                }
+            }
+            activeCueStartMs = cueStart;
+            activeCueEndMs = cueEnd;
+            cueSeekPending = cueStart > 0;
+            cueAtEnd = false;
             waSetSource(player, QUrl::fromLocalFile(fileName));
             player->play();
+            if (cueSeekPending && player->mediaStatus() != QMediaPlayer::LoadingMedia)
+                player->setPosition(cueStart);
             RecentFilesManager::instance().addFile(fileName);
             updateTrayTooltip();
             update();
@@ -3374,8 +3476,9 @@ public:
     void tickCrossfade() {
         if (!player || retiring)
             return;
-        const qint64 dur = player->duration();
-        const qint64 pos = player->position();
+        const qint64 fileEnd = activeCueEndMs >= 0 ? activeCueEndMs : player->duration();
+        const qint64 dur = qMax(qint64(0), fileEnd - activeCueStartMs);
+        const qint64 pos = qMax(qint64(0), player->position() - activeCueStartMs);
         if (!crossfadeWouldStart(pos, dur) && !crossfadeActive)
             return;
         if (!crossfadeOn || crossfadeSeconds <= 0 || dur <= 0 ||
@@ -3384,6 +3487,21 @@ public:
             if (crossfadeActive)
                 cancelCrossfade();
             return;
+        }
+        if (activeCueEndMs >= 0) {
+            if (crossfadeActive)
+                cancelCrossfade();
+            return;
+        }
+        if (playlistWindow) {
+            const int cur = playlistWindow->playingTrackIndex();
+            const int upcoming = cur + 1;
+            if (upcoming >= 0 && upcoming < playlistWindow->trackCount() &&
+                playlistWindow->spanAt(upcoming).startMs > 0) {
+                if (crossfadeActive)
+                    cancelCrossfade();
+                return;
+            }
         }
         const qint64 windowMs = qint64(crossfadeSeconds) * 1000;
         const qint64 remain = dur - pos;
@@ -3444,6 +3562,21 @@ public:
     }
     
     void updateDisplay() {
+        if (!cueAtEnd && player && activeCueEndMs >= 0 &&
+            player->playbackState() == QMediaPlayer::PlayingState &&
+            cueEndReached(player->position())) {
+            cueAtEnd = true;
+            const int idx = playlistWindow ? playlistWindow->playingTrackIndex() : -1;
+            const int count = playlistWindow ? playlistWindow->trackCount() : 0;
+            if (repeatOn && repeatTrack) {
+                cueAtEnd = false;
+                player->setPosition(activeCueStartMs);
+                player->play();
+            } else if (count > 0 && idx >= 0 && (idx + 1 < count || repeatOn))
+                playNext();
+            else
+                player->pause();
+        }
         tickCrossfade();
         update();
     }
@@ -3533,6 +3666,8 @@ public:
 
         eqWindow->saveSettings(s);
         playlistWindow->saveSettings(s);
+        if (hotkeys)
+            hotkeys->save(s);
 
         s.sync();
     }
@@ -3605,6 +3740,10 @@ public:
 
         eqWindow->loadSettings(s);
         playlistWindow->loadSettings(s);
+        if (hotkeys) {
+            hotkeys->load(s);
+            hotkeys->apply();
+        }
         // Select the last-played song so Play/Next continue from it.
         playlistWindow->setCurrentTrackIndex(playlistWindow->allTracks().indexOf(currentFile));
 
@@ -3691,6 +3830,52 @@ private:
     bool continuePlaybackOnStartup = false;
     bool fadeOnStopPause = false;
     bool easyMove = false;
+    GlobalHotkeys *hotkeys = nullptr;
+
+    void handleGlobalHotkey(int action) {
+        switch (action) {
+        case GlobalHotkeys::PlayPause:
+            if (player && player->playbackState() == QMediaPlayer::PlayingState)
+                player->pause();
+            else if (player)
+                player->play();
+            break;
+        case GlobalHotkeys::Stop:
+            if (player)
+                player->stop();
+            break;
+        case GlobalHotkeys::Next:
+            playNext();
+            break;
+        case GlobalHotkeys::Prev:
+            playPrevious();
+            break;
+        case GlobalHotkeys::VolumeUp:
+            volume = qMin(255, volume + 10);
+            applyVolume();
+            update();
+            break;
+        case GlobalHotkeys::VolumeDown:
+            volume = qMax(0, volume - 10);
+            applyVolume();
+            update();
+            break;
+        case GlobalHotkeys::ShowHide:
+            if (isVisible())
+                hide();
+            else {
+                show();
+                raise();
+            }
+            break;
+        default:
+            break;
+        }
+    }
+    qint64 activeCueStartMs = 0;
+    qint64 activeCueEndMs = -1;
+    bool cueSeekPending = false;
+    bool cueAtEnd = false;
     bool crossfadeOn = false;
     int crossfadeSeconds = 3;
     bool crossfadeActive = false;
@@ -3880,6 +4065,17 @@ private:
         st.fadeOnStopPause = fadeOnStopPause;
         st.crossfadeOn = crossfadeOn;
         st.crossfadeSeconds = crossfadeSeconds;
+        st.hotkeyNote = hotkeys ? hotkeys->availabilityNote()
+                                : QStringLiteral("System-wide shortcuts are not available in this session. MPRIS media keys still work.");
+        st.hotkeyEnabled.resize(GlobalHotkeys::ActionCount);
+        st.hotkeySequence.resize(GlobalHotkeys::ActionCount);
+        if (hotkeys) {
+            for (int i = 0; i < GlobalHotkeys::ActionCount; ++i) {
+                const auto binding = hotkeys->binding(static_cast<GlobalHotkeys::Action>(i));
+                st.hotkeyEnabled[i] = binding.enabled;
+                st.hotkeySequence[i] = binding.sequence;
+            }
+        }
         if (playlistWindow) {
             st.useCustomPlaylistFont = playlistWindow->customFontEnabled();
             st.playlistFontFamily = playlistWindow->fontFamily();
@@ -3932,6 +4128,21 @@ private:
                 cancelCrossfade();
         } else if (key == "crossfadeSeconds") {
             crossfadeSeconds = qBound(0, value.toInt(), 10);
+        } else if (key.startsWith(QLatin1String("hotkey:")) && hotkeys) {
+            const QStringList bits = key.split(':');
+            if (bits.size() == 3) {
+                for (int i = 0; i < GlobalHotkeys::ActionCount; ++i) {
+                    if (GlobalHotkeys::actionId(static_cast<GlobalHotkeys::Action>(i)) != bits[1])
+                        continue;
+                    auto binding = hotkeys->binding(static_cast<GlobalHotkeys::Action>(i));
+                    if (bits[2] == QLatin1String("enabled"))
+                        binding.enabled = value.toBool();
+                    else if (bits[2] == QLatin1String("sequence"))
+                        binding.sequence = value.toString();
+                    hotkeys->setBinding(static_cast<GlobalHotkeys::Action>(i), binding.enabled, binding.sequence);
+                    hotkeys->apply();
+                }
+            }
         } else if (key == "saFalloff") {
             saFalloffSpeed = value.toInt();
         } else if (key == "saPeakFalloff") {

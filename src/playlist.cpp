@@ -1,6 +1,7 @@
 #include "playlist.h"
 #include "winamp_window.h"
 #include "tag_metadata.h"
+#include "cue_sheet.h"
 #include <QRandomGenerator>
 #include <QSpinBox>
 #include <QCheckBox>
@@ -24,8 +25,11 @@ PlaylistWindow::~PlaylistWindow() {
 }
 
 QString PlaylistWindow::trackDisplayName(int index, const QString &filePath) {
-    // Winamp 2.x default: show "Artist - Title" from ID3 when present.
-    QString title = TagMetadata::displayTitle(filePath);
+    QString title;
+    if (index >= 0 && index < trackSpans.size() && !trackSpans[index].title.isEmpty())
+        title = trackSpans[index].title;
+    else
+        title = TagMetadata::displayTitle(filePath);
     if (!showTrackNumbersInPlaylist) return title;
     return QString("%1. %2").arg(index + 1).arg(title);
 }
@@ -191,22 +195,27 @@ void PlaylistWindow::moveTrackRows(const QList<int> &rowsIn, int destinationRow)
 
     QStringList moved;
     QList<qint64> movedDurations;
+    QVector<CueSpan> movedSpans;
     moved.reserve(rows.size());
     movedDurations.reserve(rows.size());
     for (int r : rows) {
         moved.append(tracks[r]);
         movedDurations.append(trackDurations[r]);
+        movedSpans.append(r < trackSpans.size() ? trackSpans[r] : CueSpan());
     }
     for (int i = rows.size() - 1; i >= 0; --i) {
         const int r = rows[i];
         tracks.removeAt(r);
         trackDurations.removeAt(r);
+        if (r < trackSpans.size())
+            trackSpans.removeAt(r);
         if (r < destinationRow)
             --destinationRow;
     }
     for (int i = 0; i < moved.size(); ++i) {
         tracks.insert(destinationRow + i, moved[i]);
         trackDurations.insert(destinationRow + i, movedDurations[i]);
+        trackSpans.insert(destinationRow + i, i < movedSpans.size() ? movedSpans[i] : CueSpan());
     }
 
     rebuildListDisplay();
@@ -253,6 +262,8 @@ void PlaylistWindow::applyRowsMoved(int sourceStart, int sourceEnd, int destinat
             return;
         tracks.move(fromRow, dest);
         trackDurations.move(fromRow, dest);
+        if (fromRow < trackSpans.size() && dest < trackSpans.size())
+            trackSpans.move(fromRow, dest);
     }
 
     for (int i = 0; i < listWidget->count(); ++i) {
@@ -483,6 +494,8 @@ void PlaylistWindow::removeSelected() {
             tracks.removeAt(row);
             if (row < trackDurations.size())
                 trackDurations.removeAt(row);
+            if (row < trackSpans.size())
+                trackSpans.removeAt(row);
         }
     }
     rebuildListDisplay();
@@ -495,6 +508,7 @@ void PlaylistWindow::restoreLastRemoved() {
     int idx = qBound(0, entry.first, tracks.size());
     tracks.insert(idx, entry.second);
     trackDurations.insert(qMin(idx, trackDurations.size()), 0);
+    trackSpans.insert(qMin(idx, trackSpans.size()), CueSpan());
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
@@ -510,8 +524,14 @@ void PlaylistWindow::cropSelected() {
             newDurations.append(row < trackDurations.size() ? trackDurations[row] : 0);
         }
     }
+    QVector<CueSpan> newSpans;
+    for (QListWidgetItem *item : selectedItems) {
+        const int row = listWidget->row(item);
+        newSpans.append(row >= 0 && row < trackSpans.size() ? trackSpans[row] : CueSpan());
+    }
     tracks = newTracks;
     trackDurations = newDurations;
+    trackSpans = newSpans;
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
@@ -522,6 +542,8 @@ void PlaylistWindow::removeDeadFiles() {
             tracks.removeAt(i);
             if (i < trackDurations.size())
                 trackDurations.removeAt(i);
+            if (i < trackSpans.size())
+                trackSpans.removeAt(i);
         }
     }
     rebuildListDisplay();
@@ -539,6 +561,8 @@ void PlaylistWindow::moveSelectedUp() {
             tracks.swapItemsAt(row, row - 1);
             if (row < trackDurations.size() && row - 1 < trackDurations.size())
                 trackDurations.swapItemsAt(row, row - 1);
+            if (row < trackSpans.size() && row - 1 < trackSpans.size())
+                trackSpans.swapItemsAt(row, row - 1);
         }
     }
     rebuildListDisplay();
@@ -561,6 +585,8 @@ void PlaylistWindow::moveSelectedDown() {
             tracks.swapItemsAt(row, row + 1);
             if (row < trackDurations.size() && row + 1 < trackDurations.size())
                 trackDurations.swapItemsAt(row, row + 1);
+            if (row < trackSpans.size() && row + 1 < trackSpans.size())
+                trackSpans.swapItemsAt(row, row + 1);
         }
     }
     rebuildListDisplay();
@@ -572,42 +598,57 @@ void PlaylistWindow::moveSelectedDown() {
     listWidget->setCurrentRow(rows.first() + 1);
 }
 
+static void permutePlaylist(QList<QString> *tracks, QList<qint64> *durations, QVector<CueSpan> *spans,
+                            const QVector<int> &order) {
+    QList<QString> nt;
+    QList<qint64> nd;
+    QVector<CueSpan> ns;
+    for (int i : order) {
+        nt.append((*tracks)[i]);
+        nd.append(i < durations->size() ? (*durations)[i] : 0);
+        ns.append(i < spans->size() ? (*spans)[i] : CueSpan());
+    }
+    *tracks = nt;
+    *durations = nd;
+    *spans = ns;
+}
+
 void PlaylistWindow::sortByTitle() {
-    // Sort by ID3 artist/title (Winamp 2.x "Sort by title"), fall back to filename.
-    QList<QPair<QString, qint64>> combined;
-    for (int i = 0; i < tracks.size(); i++)
-        combined.append({tracks[i], i < trackDurations.size() ? trackDurations[i] : 0});
-    std::sort(combined.begin(), combined.end(), [](const auto &a, const auto &b) {
-        return TagMetadata::sortTitleKey(a.first) < TagMetadata::sortTitleKey(b.first);
+    QVector<int> order(tracks.size());
+    for (int i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(), [this](int a, int b) {
+        const QString ta = (a < trackSpans.size() && !trackSpans[a].title.isEmpty())
+            ? trackSpans[a].title : TagMetadata::sortTitleKey(tracks[a]);
+        const QString tb = (b < trackSpans.size() && !trackSpans[b].title.isEmpty())
+            ? trackSpans[b].title : TagMetadata::sortTitleKey(tracks[b]);
+        return ta < tb;
     });
-    tracks.clear(); trackDurations.clear();
-    for (const auto &p : combined) { tracks.append(p.first); trackDurations.append(p.second); }
+    permutePlaylist(&tracks, &trackDurations, &trackSpans, order);
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
 
 void PlaylistWindow::sortByFilename() {
-    QList<QPair<QString, qint64>> combined;
-    for (int i = 0; i < tracks.size(); i++)
-        combined.append({tracks[i], i < trackDurations.size() ? trackDurations[i] : 0});
-    std::sort(combined.begin(), combined.end(), [](const auto &a, const auto &b) {
-        return playlistEntryLabel(a.first).toLower() < playlistEntryLabel(b.first).toLower();
+    QVector<int> order(tracks.size());
+    for (int i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(), [this](int a, int b) {
+        return playlistEntryLabel(tracks[a]).toLower() < playlistEntryLabel(tracks[b]).toLower();
     });
-    tracks.clear(); trackDurations.clear();
-    for (const auto &p : combined) { tracks.append(p.first); trackDurations.append(p.second); }
+    permutePlaylist(&tracks, &trackDurations, &trackSpans, order);
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
 
 void PlaylistWindow::sortByPath() {
-    QList<QPair<QString, qint64>> combined;
-    for (int i = 0; i < tracks.size(); i++)
-        combined.append({tracks[i], i < trackDurations.size() ? trackDurations[i] : 0});
-    std::sort(combined.begin(), combined.end(), [](const auto &a, const auto &b) {
-        return playlistSortLabel(a.first) < playlistSortLabel(b.first);
+    QVector<int> order(tracks.size());
+    for (int i = 0; i < order.size(); ++i)
+        order[i] = i;
+    std::sort(order.begin(), order.end(), [this](int a, int b) {
+        return playlistSortLabel(tracks[a]) < playlistSortLabel(tracks[b]);
     });
-    tracks.clear(); trackDurations.clear();
-    for (const auto &p : combined) { tracks.append(p.first); trackDurations.append(p.second); }
+    permutePlaylist(&tracks, &trackDurations, &trackSpans, order);
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
@@ -615,19 +656,19 @@ void PlaylistWindow::sortByPath() {
 void PlaylistWindow::reverseList() {
     std::reverse(tracks.begin(), tracks.end());
     std::reverse(trackDurations.begin(), trackDurations.end());
+    std::reverse(trackSpans.begin(), trackSpans.end());
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
 
 void PlaylistWindow::randomizeList() {
-    QList<QPair<QString, qint64>> combined;
-    for (int i = 0; i < tracks.size(); i++)
-        combined.append({tracks[i], i < trackDurations.size() ? trackDurations[i] : 0});
+    QVector<int> order(tracks.size());
+    for (int i = 0; i < order.size(); ++i)
+        order[i] = i;
     std::random_device rd;
     std::mt19937 g(rd());
-    std::shuffle(combined.begin(), combined.end(), g);
-    tracks.clear(); trackDurations.clear();
-    for (const auto &p : combined) { tracks.append(p.first); trackDurations.append(p.second); }
+    std::shuffle(order.begin(), order.end(), g);
+    permutePlaylist(&tracks, &trackDurations, &trackSpans, order);
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
@@ -708,6 +749,7 @@ void PlaylistWindow::addTrack(const QString &filePath) {
     item->setData(Qt::UserRole, location); // Store full location for drag-out
     listWidget->addItem(item);
     tracks.append(location);
+    trackSpans.append(CueSpan());
     trackDurations.append(0); // Start with 0, probe async
     updateTotalTimeDisplay();
 
@@ -718,6 +760,42 @@ void PlaylistWindow::addTrack(const QString &filePath) {
     if (!durationProbeActive) {
         startNextDurationProbe();
     }
+}
+
+CueSpan PlaylistWindow::spanAt(int index) const {
+    if (index >= 0 && index < trackSpans.size())
+        return trackSpans[index];
+    return CueSpan();
+}
+
+int PlaylistWindow::addCueTracks(const CueSheet &sheet) {
+    int added = 0;
+    for (const CueTrack &track : sheet.tracks) {
+        if (track.audioFile.isEmpty() || !QFile::exists(track.audioFile))
+            continue;
+        QString label = track.title;
+        if (!track.performer.isEmpty())
+            label = track.performer + QStringLiteral(" - ") + track.title;
+        tracks.append(track.audioFile);
+        CueSpan span;
+        span.startMs = track.startMs;
+        span.endMs = track.endMs;
+        span.title = label;
+        trackSpans.append(span);
+        const qint64 dur = track.endMs >= 0 ? qMax(0LL, track.endMs - track.startMs) : 0;
+        trackDurations.append(dur);
+        auto *item = new QListWidgetItem(trackDisplayName(tracks.size() - 1, track.audioFile));
+        item->setData(Qt::UserRole, track.audioFile);
+        listWidget->addItem(item);
+        ++added;
+        if (track.endMs < 0) {
+            durationProbeQueue.append(track.audioFile);
+            if (!durationProbeActive)
+                startNextDurationProbe();
+        }
+    }
+    updateTotalTimeDisplay();
+    return added;
 }
 
 void PlaylistWindow::addFolderAsync(const QString &dirPath, bool autoPlay) {
@@ -805,11 +883,18 @@ void PlaylistWindow::onDurationProbeTimeout() {
     if (closing || serial != durationProbeSerial || durationProbePath != path)
         return;
     if (ms > 0) {
-        const int idx = tracks.lastIndexOf(path);
-        if (idx >= 0 && idx < trackDurations.size()) {
-            trackDurations[idx] = ms;
-            updateTotalTimeDisplay();
+        bool changed = false;
+        for (int i = 0; i < tracks.size(); ++i) {
+            if (tracks[i] != path || i >= trackDurations.size())
+                continue;
+            if (i < trackSpans.size() && trackSpans[i].endMs >= 0)
+                continue;
+            const qint64 start = i < trackSpans.size() ? trackSpans[i].startMs : 0;
+            trackDurations[i] = qMax(qint64(0), ms - start);
+            changed = true;
         }
+        if (changed)
+            updateTotalTimeDisplay();
     }
     if (serial != durationProbeSerial || durationProbePath != path)
         return;
@@ -822,6 +907,7 @@ void PlaylistWindow::clearPlaylist() {
     listWidget->clear();
     tracks.clear();
     trackDurations.clear();
+    trackSpans.clear();
     updateTotalTimeDisplay();
 }
 
@@ -1398,6 +1484,15 @@ void PlaylistWindow::saveSettings(QSettings &s) {
     s.setValue("height", height());
     // Save track list as a proper string list
     s.setValue("trackList", QVariant(tracks));
+    QStringList cueStart, cueEnd, cueTitle;
+    for (const CueSpan &span : trackSpans) {
+        cueStart << QString::number(span.startMs);
+        cueEnd << QString::number(span.endMs);
+        cueTitle << span.title;
+    }
+    s.setValue("cueStart", cueStart);
+    s.setValue("cueEnd", cueEnd);
+    s.setValue("cueTitle", cueTitle);
     s.setValue("useCustomFont", useCustomPlaylistFont);
     s.setValue("fontFamily", playlistFontFamily);
     s.setValue("fontSize", playlistFontSize);
@@ -1435,13 +1530,31 @@ void PlaylistWindow::loadSettings(QSettings &s) {
         QString raw = s.value("tracks").toString();
         savedTracks = raw.split(", ", Qt::SkipEmptyParts);
     }
+    const QStringList cueStart = s.value("cueStart").toStringList();
+    const QStringList cueEnd = s.value("cueEnd").toStringList();
+    const QStringList cueTitle = s.value("cueTitle").toStringList();
     s.endGroup();
 
     // addTrack queues a duration probe for local files. Restoring through it
     // is what fills lengths after a restart; appending by hand left every
-    // saved row at 0:00 until the track was played.
-    for (const QString &track : savedTracks)
-        addTrack(track.trimmed());
+    // saved row at 0:00 until the track was played. Cue spans are applied
+    // before the probe timer runs, so a bounded row keeps end-start.
+    for (int n = 0; n < savedTracks.size(); ++n) {
+        const int before = tracks.size();
+        addTrack(savedTracks[n].trimmed());
+        if (tracks.size() != before + 1 || n >= cueStart.size() || n >= cueEnd.size())
+            continue;
+        CueSpan span;
+        span.startMs = cueStart[n].toLongLong();
+        span.endMs = cueEnd[n].toLongLong();
+        if (n < cueTitle.size())
+            span.title = cueTitle[n];
+        trackSpans.last() = span;
+        if (span.endMs >= 0 && !trackDurations.isEmpty())
+            trackDurations.last() = qMax(qint64(0), span.endMs - span.startMs);
+        if (!span.title.isEmpty() && listWidget->item(tracks.size() - 1))
+            listWidget->item(tracks.size() - 1)->setText(trackDisplayName(tracks.size() - 1, tracks.last()));
+    }
 }
 
 // Right-click context menu on playlist items (matches Windows Winamp)

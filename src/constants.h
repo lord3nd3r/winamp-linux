@@ -35,7 +35,7 @@ inline constexpr const char *kWinampMenuStyle =
 
 // Shared audio file filter string for all file dialogs
 inline constexpr const char *kAudioFileFilter =
-    "Audio Files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.wma *.opus);;All Files (*)";
+    "Audio Files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.wma *.opus *.cue);;All Files (*)";
 
 // Config file path helper
 static inline QString configPath() {

@@ -22,6 +22,7 @@
 #include <QTreeWidget>
 #include <QStackedWidget>
 #include <QSpinBox>
+#include <QKeySequenceEdit>
 #include <QDesktopServices>
 #include <QMessageBox>
 #include <QTextStream>
@@ -83,6 +84,7 @@ PreferencesDialog::PreferencesDialog(QWidget *parent, const PreferencesInitialSt
 
         // Playback category
         addPage(nullptr, "Playback", createPlaybackPage());
+        addPage(nullptr, "Global Hotkeys", createHotkeysPage());
 
         // Playlist category
         addPage(nullptr, "Playlist", createPlaylistPrefsPage());
@@ -406,6 +408,46 @@ QWidget *PreferencesDialog::createPlaybackPage() {
         connect(crossfadeSeconds, QOverload<int>::of(&QSpinBox::valueChanged), this,
             [this](int v) { emit settingChanged("crossfadeSeconds", v); });
 
+        layout->addStretch();
+        return page;
+    }
+
+QWidget *PreferencesDialog::createHotkeysPage() {
+        QWidget *page = new QWidget();
+        QVBoxLayout *layout = new QVBoxLayout(page);
+        layout->addWidget(new QLabel("<b>Global Hotkeys</b>"));
+        QLabel *note = new QLabel(initState.hotkeyNote, page);
+        note->setWordWrap(true);
+        layout->addWidget(note);
+        const struct { const char *id; const char *label; } rows[] = {
+            {"play-pause", "Play / Pause"},
+            {"stop", "Stop"},
+            {"next", "Next"},
+            {"previous", "Previous"},
+            {"volume-up", "Volume up"},
+            {"volume-down", "Volume down"},
+            {"show-hide", "Show / Hide"},
+        };
+        for (int i = 0; i < 7; ++i) {
+            QHBoxLayout *row = new QHBoxLayout();
+            auto *check = new QCheckBox(QString::fromUtf8(rows[i].label), page);
+            const bool enabled = i < initState.hotkeyEnabled.size() && initState.hotkeyEnabled[i];
+            check->setChecked(enabled);
+            auto *edit = new QKeySequenceEdit(page);
+            if (i < initState.hotkeySequence.size())
+                edit->setKeySequence(QKeySequence(initState.hotkeySequence[i]));
+            row->addWidget(check);
+            row->addWidget(edit);
+            layout->addLayout(row);
+            const QString id = QString::fromUtf8(rows[i].id);
+            connect(check, &QCheckBox::toggled, this, [this, id](bool v) {
+                emit settingChanged(QStringLiteral("hotkey:") + id + QStringLiteral(":enabled"), v);
+            });
+            connect(edit, &QKeySequenceEdit::keySequenceChanged, this, [this, id](const QKeySequence &seq) {
+                emit settingChanged(QStringLiteral("hotkey:") + id + QStringLiteral(":sequence"),
+                                    seq.toString(QKeySequence::PortableText));
+            });
+        }
         layout->addStretch();
         return page;
     }

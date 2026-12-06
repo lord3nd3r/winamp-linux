@@ -5,10 +5,12 @@
 #include <QFile>
 #include <QFileInfo>
 #include <QDir>
+#include <QSettings>
 #include <cstring>
 #include <zlib.h>
 #include "../src/playlist.h"
 #include "../src/equalizer.h"
+#include "../src/cue_sheet.h"
 
 static void appendU16(QByteArray *b, quint16 v) {
     b->append(char(v & 0xff));
@@ -125,6 +127,7 @@ private slots:
     void testDurationProbeOneAtATime();
     void testSkinResolveAndBitmapFont();
     void testSkinArchiveNestedAndRefresh();
+    void testCueParserAndBoundaries();
 
 private:
     void assertRowsMatchTracks(PlaylistWindow &playlist) const;
@@ -740,6 +743,88 @@ void TestPlaylist::testSkinArchiveNestedAndRefresh() {
     QDir(QFileInfo(root).absolutePath()).removeRecursively();
     QDir(QDir::homePath() + QStringLiteral("/.cache/winamp/skins/wa-skin-escape-a421")).removeRecursively();
     QDir(QDir::homePath() + QStringLiteral("/.cache/winamp/skins/wa-skin-bomb-a421")).removeRecursively();
+}
+
+void TestPlaylist::testCueParserAndBoundaries() {
+    const QByteArray latin = QByteArray(
+        "PERFORMER \"Album\"\n"
+        "FILE \"album.wav\" WAVE\n"
+        "TRACK 01 AUDIO\n"
+        "TITLE \"One\"\n"
+        "PERFORMER \"A\"\n"
+        "INDEX 01 00:00:00\n"
+        "TRACK 02 AUDIO\n"
+        "TITLE \"Tw") + QByteArray("\xE9") + QByteArray(
+        "\"\n"
+        "INDEX 00 00:59:00\n"
+        "INDEX 01 01:00:00\n"
+        "TRACK 03 AUDIO\n"
+        "TITLE \"Three\"\n"
+        "INDEX 01 01:30:37\n");
+    CueSheet sheet;
+    QString error;
+    QVERIFY(parseCueSheet(latin, QStringLiteral("/music/album.cue"), &sheet, &error));
+    QCOMPARE(sheet.tracks.size(), 3);
+    QCOMPARE(sheet.tracks[0].audioFile, QStringLiteral("/music/album.wav"));
+    QCOMPARE(sheet.tracks[0].performer, QStringLiteral("A"));
+    QCOMPARE(sheet.tracks[0].title, QStringLiteral("One"));
+    QCOMPARE(sheet.tracks[0].startMs, qint64(0));
+    QCOMPARE(sheet.tracks[0].endMs, qint64(60000));
+    QCOMPARE(sheet.tracks[1].title, QString(QChar(0xE9)).prepend(QStringLiteral("Tw")));
+    QCOMPARE(sheet.tracks[1].startMs, qint64(60000));
+    QCOMPARE(sheet.tracks[1].endMs, qint64(90493));
+    QCOMPARE(sheet.tracks[2].startMs, qint64(90493));
+    QCOMPARE(sheet.tracks[2].endMs, qint64(-1));
+    QCOMPARE(sheet.tracks[2].performer, QStringLiteral("Album"));
+
+    const QByteArray utf8 = QByteArray("TRACK 01 AUDIO\nTITLE \"Caf\xC3\xA9\"\nINDEX 01 00:00:00\nFILE \"a.wav\" WAVE\n");
+    // FILE after TRACK in this sample is ignored for the track already flushed at end.
+    CueSheet utf;
+    QVERIFY(parseCueSheet(QByteArray("FILE \"a.wav\" WAVE\nTRACK 01 AUDIO\nTITLE \"Caf\xC3\xA9\"\nINDEX 01 00:00:00\n"),
+                          QStringLiteral("/tmp/a.cue"), &utf, &error));
+    QCOMPARE(utf.tracks[0].title, QStringLiteral("Café"));
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString audio = dir.filePath(QStringLiteral("album.wav"));
+    QFile audioFile(audio);
+    QVERIFY(audioFile.open(QIODevice::WriteOnly));
+    audioFile.write("x");
+    audioFile.close();
+    QFile cue(dir.filePath(QStringLiteral("album.cue")));
+    QVERIFY(cue.open(QIODevice::WriteOnly));
+    cue.write("FILE \"album.wav\" WAVE\n"
+              "TRACK 01 AUDIO\nTITLE \"One\"\nPERFORMER \"A\"\nINDEX 01 00:00:00\n"
+              "TRACK 02 AUDIO\nTITLE \"Two\"\nINDEX 01 00:01:00\n");
+    cue.close();
+    QCOMPARE(matchingCueForAudio(audio), cue.fileName());
+
+    WinampWindow *window = nullptr;
+    PlaylistWindow playlist(window);
+    CueSheet loaded;
+    QVERIFY(loadCueSheetFile(cue.fileName(), &loaded, &error));
+    QCOMPARE(playlist.addCueTracks(loaded), 2);
+    QCOMPARE(playlist.trackCount(), 2);
+    QCOMPARE(playlist.trackAt(0), audio);
+    QCOMPARE(playlist.trackAt(1), audio);
+    QCOMPARE(playlist.spanAt(0).startMs, qint64(0));
+    QCOMPARE(playlist.spanAt(0).endMs, qint64(1000));
+    QCOMPARE(playlist.spanAt(1).startMs, qint64(1000));
+    QCOMPARE(playlist.spanAt(1).endMs, qint64(-1));
+    QVERIFY(playlist.spanAt(0).title.contains(QStringLiteral("A - One")));
+    playlist.setCurrentTrackIndex(1);
+    playlist.notePlayingTrack(audio);
+    QCOMPARE(playlist.playingTrackIndex(), 1);
+
+    QSettings settings(dir.filePath(QStringLiteral("winamp.conf")), QSettings::IniFormat);
+    playlist.saveSettings(settings);
+    settings.sync();
+    PlaylistWindow restored(nullptr);
+    restored.loadSettings(settings);
+    QCOMPARE(restored.trackCount(), 2);
+    QCOMPARE(restored.spanAt(0).endMs, qint64(1000));
+    QCOMPARE(restored.spanAt(1).startMs, qint64(1000));
+    QCOMPARE(restored.spanAt(0).title, playlist.spanAt(0).title);
 }
 
 QTEST_MAIN(TestPlaylist)

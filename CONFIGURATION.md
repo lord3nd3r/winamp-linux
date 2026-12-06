@@ -102,6 +102,7 @@ Written/read outside the grouped window sections:
 | `alwaysOnTop` | bool | `false` | Main window stays on top |
 | `doubleSize` | bool | `false` | Double-size classic chrome |
 | `shadeMode` | bool | `false` | Shade (compact title) mode |
+| `easyMove` | bool | `false` | Drag the main, equalizer, and playlist windows from any spot that is not a control (Ctrl+E) |
 | `stopAfterCurrent` | bool | `false` | Stop when current track ends |
 | `showSongNotifications` | bool | `true` | Desktop notification on track change |
 
@@ -131,6 +132,7 @@ Written/read outside the grouped window sections:
 | `height` | int | — | Window height |
 | `trackList` | string list | — | Saved playlist paths/URLs |
 | `tracks` | string | — | **Legacy** comma-separated list (still read if `trackList` missing) |
+| `cueStart`, `cueEnd`, `cueTitle` | string lists | — | Parallel to `trackList`. `cueEnd` is `-1` when the row plays to the end of the file. Missing lists mean the whole file |
 
 ### `[RecentFiles]`
 
@@ -140,6 +142,26 @@ Managed by `recent_files.h`:
 |-----|------|-------------|
 | `size` | int | Number of entries |
 | `1/path`, `2/path`, … | string | Absolute paths of recent media |
+
+### `[Preferences]`
+
+Playback options written by the Preferences dialog. Crossfade is off until enabled.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `crossfade` | bool | `false` | Fade the outgoing track out and the preloaded next track in |
+| `crossfadeSeconds` | int | `3` | Crossfade length, clamped to 0–10 seconds |
+
+### `[GlobalHotkeys]`
+
+One subgroup per action. Every binding is off until enabled. The action ids are `play-pause`, `stop`, `next`, `previous`, `volume-up`, `volume-down`, and `show-hide`.
+
+| Key | Type | Default | Description |
+|-----|------|---------|-------------|
+| `<id>/enabled` | bool | `false` | Install this system-wide shortcut |
+| `<id>/sequence` | string | _(empty)_ | Qt portable key sequence, such as `Ctrl+Alt+P` |
+
+Wayland binds these through the XDG GlobalShortcuts portal. X11 grabs them when the build found `xcb` and `xcb-keysyms`. Otherwise the Preferences page says MPRIS media keys still work.
 
 ---
 
@@ -263,6 +285,10 @@ These are code paths, not extra keys. They are listed here because they change w
 
 Opening a `.m3u`, `.m3u8`, or `.pls` file (local or remote) parses every entry and enqueues them. M3U uses every non-comment line. PLS uses every `FileN=` value (`TitleN` and `LengthN` are not tracks). Relative names are resolved against the playlist’s directory or, for a remote playlist, against the playlist URL. A name with no scheme is a relative path; it is not turned into `http://`. Nested playlist files are followed for up to 3 hops. The first real media entry starts playback.
 
+### Cue sheets
+
+A `.cue` is not stored as one playlist path. Opening or dropping it, or opening an audio file that has the same basename and a `.cue` beside it, adds one row per `TRACK`. The row label is the track performer and title. `INDEX 01` is `mm:ss:ff` at 75 frames per second and is the start of that row. The row ends at the next index in the same file, or at the end of the file when there is no later index. The time readout and the seek bar count from the start of the row. The sheet is decoded as UTF-8, or as Latin-1 when the bytes are not valid UTF-8. The playlist stores the audio file in `trackList`. `cueStart`, `cueEnd`, and `cueTitle` keep the span, so the offsets come back on the next launch.
+
 ### MPRIS
 
 On Qt 6 with DBus, `Volume` is a 0–1 double written through the player’s 0–255 control (`setPluginVolume`). `OpenUri` plays a local file path or an `http`/`https` URL. `ftp` is ignored. `Previous` calls the same shuffle and repeat logic as `Next`: shuffle picks another track, and repeat wraps from the first track to the last. `mpris:trackid` changes with the current URL so a shell can tell that the song changed. A single click in the playlist does not change which track Next, Previous, or gapless will use.
@@ -304,6 +330,15 @@ doubleSize=false
 shadeMode=false
 stopAfterCurrent=false
 showSongNotifications=true
+easyMove=false
+
+[Preferences]
+crossfade=false
+crossfadeSeconds=3
+
+[GlobalHotkeys]
+play-pause\enabled=false
+play-pause\sequence=
 
 [Equalizer]
 enabled=true

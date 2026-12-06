@@ -12,6 +12,8 @@ Release package text that only repeats the distro matrix is summarized, not copi
 
 - EasyMove (Options, Ctrl+E) drags the main, equalizer, and playlist windows from any spot that is not a control. The choice is saved.
 - Crossfade in Preferences, off by default. When on, the outgoing track fades out and the preloaded next track fades in over 0–10 seconds (default 3). Next and Previous skip the fade. With crossfade off, gapless playback is unchanged.
+- Cue sheets. Opening or dropping a `.cue`, or an audio file with a matching `.cue` beside it, adds one playlist row per track with the track performer and title. Playback starts at `INDEX 01` (mm:ss:ff at 75 frames per second) and advances or pauses at the next index. The time readout and seek bar are relative to that span. Sheets are read as UTF-8, or Latin-1 when the bytes are not UTF-8.
+- Global hotkeys in Preferences, off until a binding is enabled. Play/pause, stop, next, previous, volume up, volume down, and show/hide. Wayland uses the XDG GlobalShortcuts portal. X11 uses key grabs when xcb and xcb-keysyms are present at build time. Without either, the page notes that MPRIS media keys still work. The player still builds when those libraries are missing.
 
 ### Changed
 

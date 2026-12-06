@@ -3,6 +3,8 @@
 
 #include <QDialog>
 #include <QVariant>
+#include <QVector>
+#include <QString>
 
 class QTreeWidget;
 class QStackedWidget;
@@ -28,6 +30,9 @@ struct PreferencesInitialState {
     bool fadeOnStopPause = false;
     bool crossfadeOn = false;
     int crossfadeSeconds = 3;
+    QVector<bool> hotkeyEnabled;
+    QVector<QString> hotkeySequence;
+    QString hotkeyNote;
     bool useCustomPlaylistFont = false;
     QString playlistFontFamily = "Courier New";
     int playlistFontSize = 8;
@@ -63,6 +68,7 @@ private:
     QWidget *createSkinsPage();
     QWidget *createClassicSkinsPage();
     QWidget *createPlaybackPage();
+    QWidget *createHotkeysPage();
     QWidget *createPlaylistPrefsPage();
     QWidget *createBookmarksPage();
     QWidget *createVisualizationPage();

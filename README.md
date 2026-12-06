@@ -37,12 +37,12 @@ Drop files, load a `.wsz`, and hit play. Qt 6 (Qt 5 still builds) talks to GStre
 ## 🎧 Features
 
 - **Skins.** Classic bitmaps from a folder or `.wsz` / `.zip` / `.wal`. The skin you pick is remembered. A missing file falls back to the built-in default.
-- **Playlist.** `.m3u`, `.m3u8`, `.pls`. Footer time is the sum of local lengths from TagLib.
+- **Playlist.** `.m3u`, `.m3u8`, `.pls`, and `.cue`. A cue sheet becomes one row per track. A matching `.cue` next to an audio file is used the same way. Footer time is the sum of local lengths from TagLib.
 - **Ticker.** Bitmap font for ASCII. A title the bitmap cannot draw (Cyrillic, for example) scrolls in a small system font.
 - **EQ.** 10 bands plus preamp (George Yohng’s EQ10) when the PCM tap is on.
 - **Shuffle / repeat.** Repeat cycles off → all → one. Previous follows the same wrap as Next.
 - **Streams.** HTTP(S) with redirect and timeout limits.
-- **MPRIS2.** Media keys on Qt 6 with D-Bus.
+- **MPRIS2.** Media keys on Qt 6 with D-Bus. Preferences can also bind system-wide shortcuts (off until you set one): the Wayland global-shortcuts portal, or X11 key grabs when xcb is available.
 - **Plugins.** Python, out of process. Not a sandbox.
 - **Desktop.** Tray, video window, bookmarks, recent files, English / German / Spanish packs.
 - **Windows.** Snap and dock on X11 and XWayland. Native Wayland does not let the app place them.
@@ -100,6 +100,7 @@ Qt 6 is preferred. Qt 5: `-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON`. Packages, tests,
 | `L` / `Ctrl+L` | Open file / play location |
 | `J` / `Ctrl+J` | Jump to file / jump to time |
 | `Ctrl+E` | EasyMove (drag a window from any non-control) |
+| Preferences → Global Hotkeys | System-wide play/pause, stop, next, previous, volume, show/hide. Off until a binding is turned on |
 | `Ctrl+D` `Ctrl+W` `Ctrl+T` | Double size, shade, always on top |
 | `Ctrl+P` `Alt+3` | Preferences, file info |
 | Playlist `Enter` `Del` | Play selection, remove |

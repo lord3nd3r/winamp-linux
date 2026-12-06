@@ -10,6 +10,7 @@
 
 #include "../src/constants.h"
 #include "../src/winamp_window.h"
+#include "../src/global_hotkeys.h"
 
 bool g_isModernSkin = false;
 ModernSkinEngine *g_modernSkin = nullptr;
@@ -76,6 +77,7 @@ private slots:
     void testCrossfadeWouldStart();
     void testManualNextSkipsCrossfade();
     void testEasyMoveAndCrossfadeSettings();
+    void testCueTrackBounds();
 };
 
 void TestPlayback::testGaplessSwapFollowsActivePlayer() {
@@ -355,6 +357,28 @@ void TestPlayback::testEasyMoveAndCrossfadeSettings() {
     QCOMPARE(loaded.value(QStringLiteral("crossfade")).toBool(), true);
     QCOMPARE(loaded.value(QStringLiteral("crossfadeSeconds")).toInt(), 7);
     loaded.endGroup();
+}
+
+void TestPlayback::testCueTrackBounds() {
+    WinampWindow window;
+    window.activeCueStartMs = 1000;
+    window.activeCueEndMs = 5000;
+    QCOMPARE(window.trackLengthMs(), qint64(4000));
+    QVERIFY(!window.cueEndReached(4999));
+    QVERIFY(window.cueEndReached(5000));
+    window.seekDragPos = 1500;
+    QCOMPARE(window.shownPosition(), qint64(1500));
+    int key = 0;
+    unsigned mods = 0;
+    QVERIFY(GlobalHotkeys::parseSequence(QStringLiteral("Ctrl+Alt+P"), &key, &mods));
+    QCOMPARE(key, int(Qt::Key_P));
+    QCOMPARE(mods, 1u | 2u);
+    GlobalHotkeys hotkeys;
+    QVERIFY(hotkeys.availabilityNote().contains(QStringLiteral("MPRIS")));
+    hotkeys.setBinding(GlobalHotkeys::PlayPause, false, QStringLiteral("Ctrl+Alt+P"));
+    hotkeys.apply();
+    QVERIFY(!hotkeys.portalActive());
+    QVERIFY(!hotkeys.x11Active());
 }
 
 void TestPlayback::testMprisVolumeAndOpenUri() {

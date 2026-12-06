@@ -32,6 +32,12 @@ class QThread;
 class WinampWindow;
 class PlaylistWindow;
 
+struct CueSpan {
+    qint64 startMs = 0;
+    qint64 endMs = -1;
+    QString title;
+};
+
 class PlaylistListWidget : public QListWidget {
     Q_OBJECT
 public:
@@ -81,6 +87,9 @@ public:
     PlaylistWindow(WinampWindow *parent = nullptr);
     ~PlaylistWindow() override;
     void addTrack(const QString &filePath);
+    // One playlist row per cue track. `title` is shown instead of the filename.
+    int addCueTracks(const struct CueSheet &sheet);
+    CueSpan spanAt(int index) const;
     // Append every entry in an M3U/PLS body. `base` resolves relative paths
     // (playlist directory, or the remote playlist URL). Returns how many were added.
     int addPlaylistText(const QByteArray &data, const QUrl &base);
@@ -258,6 +267,7 @@ private:
     PlaylistListWidget *listWidget;
     QList<QString> tracks;
     QList<qint64> trackDurations; // Store durations in milliseconds
+    QVector<CueSpan> trackSpans;
     QString totalTimeStr; // Formatted string for display
     QPoint dragPosition;
     bool isDragging = false;

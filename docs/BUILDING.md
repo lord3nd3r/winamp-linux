@@ -95,6 +95,8 @@ MPRIS2 is enabled when Qt DBus is present. The PCM tap (`QAudioBufferOutput`) is
 
 `libavutil` is optional. When pkg-config finds it, configure prints `libavutil found - HAVE_AVUTIL` and `main` calls `av_log_set_level(AV_LOG_ERROR)`.
 
+`xcb` and `xcb-keysyms` are optional (`pkg-config`). When both are found, X11 sessions can grab the global hotkeys from Preferences. The build succeeds without them. Wayland uses the XDG GlobalShortcuts portal through Qt DBus and does not need those libraries. If neither backend is available, MPRIS media keys still work.
+
 ## Qt 5
 
 ```bash

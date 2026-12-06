@@ -41,7 +41,9 @@ flowchart TB
 |-----------|----------|----------------|
 | Entry / CLI | `src/main.cpp` | `QApplication`, splash, skin bootstrap, CLI args, owns `PythonPluginManager` |
 | Main chrome | `src/winamp_window.h` | Players, volume/balance, skin painting, song ticker (bitmap font, system font when a glyph is missing), tray, HTTP streams, settings |
-| Playlist | `src/playlist.{h,cpp}` | Track list, sort, drop, async folder add. Local durations come from TagLib, one file per event-loop tick |
+| Playlist | `src/playlist.{h,cpp}` | Track list, sort, drop, async folder add. Local durations come from TagLib, one file per event-loop tick. Cue rows share one audio file and keep a start/end span |
+| Cue sheets | `src/cue_sheet.{h,cpp}` | `INDEX 01` mm:ss:ff (75 fps). UTF-8, or Latin-1 when the bytes are not UTF-8 |
+| Global hotkeys | `src/global_hotkeys.{h,cpp}` | Preferences bindings, off by default. Wayland portal when that interface answers; X11 grabs when built with xcb. Otherwise MPRIS |
 | Equalizer UI | `src/equalizer.{h,cpp}` | 10 bands + preamp UI, snap-to-main |
 | EQ DSP | `src/eq_dsp.h` | EQ10 processing |
 | Plugins | `src/python_plugin.{h,cpp}` | Spawn host, dispatch RPC, restart backoff |
@@ -62,7 +64,8 @@ flowchart TB
 3. EQ uses fixed buffers in `eq_dsp.h`. Do not allocate on that hot path.
 4. Gapless playback preloads the next playlist item on a second player and swaps at end of track.
 5. MP3 File Info writes ID3v2.3 and a truncated ID3v1 tag (`src/tag_metadata.cpp`).
-6. `.m3u` / `.pls` parsing lives in `playlistEntries()` (`src/constants.h`). A remote playlist is fetched and every entry is enqueued.
+6. `.m3u` / `.pls` parsing lives in `playlistEntries()` (`src/constants.h`). A remote playlist is fetched and every entry is enqueued. A `.cue` is not one of those playlists: each `TRACK` becomes its own row, playback seeks to that index, and the time display and seek bar count from the start of the track.
+7. At a cue boundary the player advances with the same Next path as a button press (or pauses on the last track). Repeat-one seeks back to the index. Crossfade stays off for a span that ends before the file does, so the next cue does not fade in from the start of the file.
 
 ## Plugins
 
