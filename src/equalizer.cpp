@@ -648,6 +648,10 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
                     }
                 }
             }
+            if (mainWindow && mainWindow->easyMoveEnabled() && event->button() == Qt::LeftButton) {
+                isDragging = !waSystemMove(this);
+                dragPosition = waMouseGlobalPos(event) - frameGeometry().topLeft();
+            }
             return;
         }
         
@@ -696,6 +700,19 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
                 }
             }
         }
+        if (mainWindow && mainWindow->easyMoveEnabled() && event->button() == Qt::LeftButton) {
+            isDragging = !waSystemMove(this);
+            dragPosition = waMouseGlobalPos(event) - frameGeometry().topLeft();
+        }
+    }
+
+    void EqualizerWindow::keyPressEvent(QKeyEvent *event) {
+        if (event->key() == Qt::Key_E && event->modifiers() == Qt::ControlModifier && mainWindow) {
+            mainWindow->toggleEasyMove();
+            event->accept();
+            return;
+        }
+        QWidget::keyPressEvent(event);
     }
     
     void EqualizerWindow::updateSliderFromY(int y) {

@@ -72,6 +72,10 @@ private slots:
     void testPreviousMatchesNextWrap();
     void testRepeatCyclesOffAllOne();
     void testMprisVolumeAndOpenUri();
+    void testCrossfadeOffStillGapless();
+    void testCrossfadeWouldStart();
+    void testManualNextSkipsCrossfade();
+    void testEasyMoveAndCrossfadeSettings();
 };
 
 void TestPlayback::testGaplessSwapFollowsActivePlayer() {
@@ -80,6 +84,8 @@ void TestPlayback::testGaplessSwapFollowsActivePlayer() {
     window.repeatOn = false;
     window.repeatTrack = false;
     window.stopAfterCurrent = false;
+    QVERIFY(!window.crossfadeOn);
+    QVERIFY(!window.crossfadeActive);
 
     PlaylistWindow *playlist = window.playlistWindow;
     playlist->addTrack("http://example.com/a.mp3");
@@ -97,6 +103,8 @@ void TestPlayback::testGaplessSwapFollowsActivePlayer() {
 
     QCOMPARE(window.player, preloaded);
     QCOMPARE(window.nextPlayer, original);
+    QVERIFY(!window.crossfadeActive);
+    QCOMPARE(window.crossfadeOutGain, 1.f);
     QCOMPARE(window.currentFile, QStringLiteral("http://example.com/b.mp3"));
     QCOMPARE(playlist->currentTrackIndex(), 1);
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -254,6 +262,99 @@ void TestPlayback::testRepeatCyclesOffAllOne() {
     window.cycleRepeat();
     QVERIFY(window.repeatOn);
     QVERIFY(!window.repeatTrack);
+}
+
+void TestPlayback::testCrossfadeOffStillGapless() {
+    WinampWindow window;
+    window.crossfadeOn = false;
+    window.crossfadeSeconds = 3;
+    window.shuffleOn = false;
+    window.repeatOn = false;
+    window.repeatTrack = false;
+    PlaylistWindow *playlist = window.playlistWindow;
+    playlist->addTrack(QStringLiteral("http://example.com/a.mp3"));
+    playlist->addTrack(QStringLiteral("http://example.com/b.mp3"));
+    playlist->setCurrentTrackIndex(0);
+    playlist->notePlayingTrack(QStringLiteral("http://example.com/a.mp3"));
+    QMediaPlayer *original = window.player;
+    QMediaPlayer *preloaded = window.nextPlayer;
+    waSetSource(preloaded, QUrl(QStringLiteral("http://example.com/b.mp3")));
+    window.handleActiveMediaStatus(original, QMediaPlayer::EndOfMedia);
+    QCOMPARE(window.player, preloaded);
+    QVERIFY(!window.crossfadeActive);
+    window.tickCrossfade();
+    QVERIFY(!window.crossfadeActive);
+}
+
+void TestPlayback::testCrossfadeWouldStart() {
+    WinampWindow window;
+    window.shuffleOn = false;
+    window.repeatOn = false;
+    window.repeatTrack = false;
+    window.crossfadeOn = false;
+    window.crossfadeSeconds = 3;
+    waSetSource(window.nextPlayer, QUrl(QStringLiteral("http://example.com/next.mp3")));
+    QVERIFY(!window.crossfadeWouldStart(100000, 102000));
+    window.crossfadeOn = true;
+    QVERIFY(window.crossfadeWouldStart(100000, 102000));
+    QVERIFY(!window.crossfadeWouldStart(0, 102000));
+    window.crossfadeSeconds = 0;
+    QVERIFY(!window.crossfadeWouldStart(100000, 102000));
+    window.crossfadeSeconds = 3;
+    window.shuffleOn = true;
+    QVERIFY(!window.crossfadeWouldStart(100000, 102000));
+}
+
+void TestPlayback::testManualNextSkipsCrossfade() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QFile a(dir.filePath(QStringLiteral("a.mp3")));
+    QVERIFY(a.open(QIODevice::WriteOnly));
+    a.write("a");
+    a.close();
+    QFile b(dir.filePath(QStringLiteral("b.mp3")));
+    QVERIFY(b.open(QIODevice::WriteOnly));
+    b.write("b");
+    b.close();
+
+    WinampWindow window;
+    window.shuffleOn = false;
+    window.repeatOn = false;
+    window.crossfadeOn = true;
+    window.crossfadeSeconds = 3;
+    window.crossfadeActive = true;
+    window.crossfadeOutGain = 0.2f;
+    PlaylistWindow *playlist = window.playlistWindow;
+    playlist->addTrack(a.fileName());
+    playlist->addTrack(b.fileName());
+    playlist->setCurrentTrackIndex(0);
+    playlist->notePlayingTrack(a.fileName());
+    window.playNext();
+    QVERIFY(!window.crossfadeActive);
+    QCOMPARE(window.crossfadeOutGain, 1.f);
+    QCOMPARE(playlist->currentTrackIndex(), 1);
+}
+
+void TestPlayback::testEasyMoveAndCrossfadeSettings() {
+    WinampWindow window;
+    window.easyMove = true;
+    window.crossfadeOn = true;
+    window.crossfadeSeconds = 7;
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString ini = dir.filePath(QStringLiteral("winamp.ini"));
+    {
+        QSettings s(ini, QSettings::IniFormat);
+        window.writeSettings(s);
+    }
+    QSettings loaded(ini, QSettings::IniFormat);
+    loaded.beginGroup(QStringLiteral("WindowState"));
+    QCOMPARE(loaded.value(QStringLiteral("easyMove")).toBool(), true);
+    loaded.endGroup();
+    loaded.beginGroup(QStringLiteral("Preferences"));
+    QCOMPARE(loaded.value(QStringLiteral("crossfade")).toBool(), true);
+    QCOMPARE(loaded.value(QStringLiteral("crossfadeSeconds")).toInt(), 7);
+    loaded.endGroup();
 }
 
 void TestPlayback::testMprisVolumeAndOpenUri() {

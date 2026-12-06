@@ -8,8 +8,14 @@ Release package text that only repeats the distro matrix is summarized, not copi
 
 ## [Unreleased]
 
+### Added
+
+- EasyMove (Options, Ctrl+E) drags the main, equalizer, and playlist windows from any spot that is not a control. The choice is saved.
+- Crossfade in Preferences, off by default. When on, the outgoing track fades out and the preloaded next track fades in over 0–10 seconds (default 3). Next and Previous skip the fade. With crossfade off, gapless playback is unchanged.
+
 ### Changed
 
+- J jumps to a file in the playlist. Ctrl+J jumps to a time. That matches classic Winamp.
 - README is a short classic-Winamp front page. Build steps are in docs/BUILDING.md, the distro matrix is in docs/CI.md, and component notes are in docs/ARCHITECTURE.md. CONTRIBUTING.md stays the contribution guide.
 
 ## [1.4.0] - 2026-11-23

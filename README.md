@@ -98,7 +98,8 @@ Qt 6 is preferred. Qt 5: `-DCMAKE_DISABLE_FIND_PACKAGE_Qt6=ON`. Packages, tests,
 | `↑` `↓` `+` `−` | Volume |
 | `S` `R` | Shuffle, repeat cycle |
 | `L` / `Ctrl+L` | Open file / play location |
-| `J` / `Ctrl+J` | Jump to time / jump to file |
+| `J` / `Ctrl+J` | Jump to file / jump to time |
+| `Ctrl+E` | EasyMove (drag a window from any non-control) |
 | `Ctrl+D` `Ctrl+W` `Ctrl+T` | Double size, shade, always on top |
 | `Ctrl+P` `Alt+3` | Preferences, file info |
 | Playlist `Enter` `Del` | Play selection, remove |

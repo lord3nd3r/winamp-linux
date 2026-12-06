@@ -122,7 +122,7 @@ SkinPlaylistColors g_plColors;
 #include "recent_files.h"
 
 // ============================================================
-// Jump to File Dialog — search within playlist (Ctrl+J / J)
+// Jump to File Dialog — search within playlist (J; Ctrl+J is jump to time)
 // ============================================================
 
 // ====================================================================

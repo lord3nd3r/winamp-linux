@@ -338,6 +338,13 @@ bool PlaylistWindow::eventFilter(QObject *obj, QEvent *event) {
         Qt::KeyboardModifiers mods = ke->modifiers();
         int key = ke->key();
 
+        // Ctrl+E is EasyMove on the main window, not playlist-entry edit.
+        if (key == Qt::Key_E && mods == Qt::ControlModifier) {
+            if (mainWindow)
+                mainWindow->toggleEasyMove();
+            return true;
+        }
+
         // Delete — remove selected
         if (key == Qt::Key_Delete && mods == Qt::NoModifier) {
             removeSelected(); return true;
@@ -1114,6 +1121,59 @@ QPoint PlaylistWindow::getTextCharPos(QChar ch) {
     return ::getTextCharPos(ch);
 }
 
+void PlaylistListWidget::mousePressEvent(QMouseEvent *event) {
+    PlaylistWindow *pl = qobject_cast<PlaylistWindow *>(parentWidget());
+    easyArm = false;
+    if (event->button() == Qt::LeftButton && pl && pl->mainWindow && pl->mainWindow->easyMoveEnabled()) {
+        easyArm = true;
+        armGlobal = waMouseGlobalPos(event);
+    }
+    QListWidget::mousePressEvent(event);
+}
+
+void PlaylistListWidget::mouseMoveEvent(QMouseEvent *event) {
+    PlaylistWindow *pl = qobject_cast<PlaylistWindow *>(parentWidget());
+    if (easyArm && pl && (waMouseGlobalPos(event) - armGlobal).manhattanLength() > 4) {
+        easyArm = false;
+        listDragging = true;
+        pl->beginWindowDrag(armGlobal);
+    }
+    if (listDragging && pl) {
+        pl->continueWindowDrag(waMouseGlobalPos(event));
+        return;
+    }
+    QListWidget::mouseMoveEvent(event);
+}
+
+void PlaylistListWidget::mouseReleaseEvent(QMouseEvent *event) {
+    if (listDragging) {
+        if (PlaylistWindow *pl = qobject_cast<PlaylistWindow *>(parentWidget()))
+            pl->endWindowDrag();
+        listDragging = false;
+        easyArm = false;
+        event->accept();
+        return;
+    }
+    easyArm = false;
+    QListWidget::mouseReleaseEvent(event);
+}
+
+void PlaylistWindow::beginWindowDrag(const QPoint &globalPos) {
+    isDragging = !waSystemMove(this);
+    dragPosition = globalPos - frameGeometry().topLeft();
+}
+
+void PlaylistWindow::continueWindowDrag(const QPoint &globalPos) {
+    if (!isDragging)
+        return;
+    move(globalPos - dragPosition);
+    checkSnap();
+}
+
+void PlaylistWindow::endWindowDrag() {
+    isDragging = false;
+}
+
 void PlaylistWindow::mousePressEvent(QMouseEvent *event) {
     int x = event->pos().x();
     int y = event->pos().y();
@@ -1415,7 +1475,6 @@ void PlaylistWindow::showContextMenu(QPoint globalPos) {
     fileInfoAct->setShortcut(QKeySequence(Qt::ALT | Qt::Key_3));
     fileInfoAct->setEnabled(hasSelection);
     QAction *editEntryAct = menu.addAction("Playlist entry...");
-    editEntryAct->setShortcut(QKeySequence(Qt::CTRL | Qt::Key_E));
     editEntryAct->setEnabled(hasSelection);
     menu.addSeparator();
 

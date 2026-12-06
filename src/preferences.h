@@ -26,6 +26,8 @@ struct PreferencesInitialState {
     bool stopAfterCurrent = false;
     bool continuePlaybackOnStartup = false;
     bool fadeOnStopPause = false;
+    bool crossfadeOn = false;
+    int crossfadeSeconds = 3;
     bool useCustomPlaylistFont = false;
     QString playlistFontFamily = "Courier New";
     int playlistFontSize = 8;

@@ -36,11 +36,14 @@ class PlaylistListWidget : public QListWidget {
     Q_OBJECT
 public:
     PlaylistListWidget(QWidget *parent = nullptr) : QListWidget(parent) {}
-    
+
 protected:
     void dragEnterEvent(QDragEnterEvent *event) override;
     void dragMoveEvent(QDragMoveEvent *event) override;
     void dropEvent(QDropEvent *event) override;
+    void mousePressEvent(QMouseEvent *event) override;
+    void mouseMoveEvent(QMouseEvent *event) override;
+    void mouseReleaseEvent(QMouseEvent *event) override;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QMimeData* mimeData(const QList<QListWidgetItem*> &items) const override {
 #else
@@ -63,6 +66,11 @@ protected:
         
         return data;
     }
+
+private:
+    bool easyArm = false;
+    bool listDragging = false;
+    QPoint armGlobal;
 };
 
 class PlaylistWindow : public QWidget {
@@ -188,6 +196,9 @@ signals:
 
 protected:
     void paintEvent(QPaintEvent *) override;
+    void beginWindowDrag(const QPoint &globalPos);
+    void continueWindowDrag(const QPoint &globalPos);
+    void endWindowDrag();
     void mousePressEvent(QMouseEvent *) override;
     void mouseMoveEvent(QMouseEvent *) override;
     void mouseReleaseEvent(QMouseEvent *) override;

@@ -430,9 +430,27 @@ public slots:
 
     void notePlaylistClosed() { plBtnOn = false; update(); }
 
+    void toggleEasyMove() { easyMove = !easyMove; }
+    bool easyMoveEnabled() const { return easyMove; }
+
+    // True when a crossfade should begin at this playback position. Manual
+    // next/previous never call this; they cancel an in-progress fade instead.
+    bool crossfadeWouldStart(qint64 position, qint64 duration) const {
+        if (!crossfadeOn || crossfadeSeconds <= 0 || crossfadeActive || retiring)
+            return false;
+        if (shuffleOn || (repeatOn && repeatTrack))
+            return false;
+        if (!nextPlayer || !waSource(nextPlayer).isValid() || duration <= 0)
+            return false;
+        const qint64 windowMs = qint64(crossfadeSeconds) * 1000;
+        const qint64 remain = duration - position;
+        return remain >= 0 && remain <= windowMs;
+    }
+
     // Advance to the next track, honouring shuffle and repeat-all. Shared by the
     // Next button, B key, tray, MPRIS, plugins, TUI and end-of-track.
     void playNext() {
+        cancelCrossfade();
         if (retiring || !playlistWindow) return;
         int count = playlistWindow->trackCount();
         if (count == 0) return;
@@ -456,6 +474,7 @@ public slots:
     // first track to the last. Without repeat, Previous on the first track
     // stays put, the same way Next on the last track does.
     void playPrevious() {
+        cancelCrossfade();
         if (retiring || !playlistWindow) return;
         int count = playlistWindow->trackCount();
         if (count == 0) return;
@@ -1281,11 +1300,12 @@ public:
             const PlaybackOutputGain gain = playbackOutputGain(volume, balance);
             const float mono = static_cast<float>(volume) / 255.0f;
             for (int i = 0; i < sampleCount; i++) {
+                const float fade = crossfadeOutGain;
                 if (eqChannels >= 2) {
-                    eqDspOutBuf[i * eqChannels + 0] *= gain.left;
-                    eqDspOutBuf[i * eqChannels + 1] *= gain.right;
+                    eqDspOutBuf[i * eqChannels + 0] *= gain.left * fade;
+                    eqDspOutBuf[i * eqChannels + 1] *= gain.right * fade;
                 } else {
-                    eqDspOutBuf[i * eqChannels + 0] *= mono;
+                    eqDspOutBuf[i * eqChannels + 0] *= mono * fade;
                 }
             }
 
@@ -2134,12 +2154,16 @@ protected:
                 else
                     openFile();
                 break;
+            case Qt::Key_E:
+                if (event->modifiers() == Qt::ControlModifier) {
+                    toggleEasyMove();
+                    break;
+                }
+                QWidget::keyPressEvent(event);
+                return;
             case Qt::Key_J: {
                 if (event->modifiers() & Qt::ControlModifier) {
-                    // Ctrl+J = Jump to file (search in playlist)
-                    onJumpToFile();
-                } else {
-                    // J = Jump to time dialog
+                    // Ctrl+J = Jump to time (classic Winamp)
                     bool ok;
                     QString timeStr = QInputDialog::getText(this, "Jump to Time",
                         "Enter time (MM:SS or seconds):", QLineEdit::Normal, "", &ok);
@@ -2154,6 +2178,9 @@ protected:
                         }
                         player->setPosition(qBound(0LL, jumpMs, player->duration()));
                     }
+                } else {
+                    // J = Jump to file (classic Winamp)
+                    onJumpToFile();
                 }
                 break;
             }
@@ -2300,6 +2327,10 @@ protected:
         QAction *shadeAct = optMenu->addAction("Windowshade mode\tCtrl+W");
         shadeAct->setCheckable(true);
         shadeAct->setChecked(shadeMode);
+
+        QAction *easyMoveAct = optMenu->addAction("EasyMove\tCtrl+E");
+        easyMoveAct->setCheckable(true);
+        easyMoveAct->setChecked(easyMove);
         
         optMenu->addSeparator();
         QAction *prefsAct = optMenu->addAction("Preferences...\tCtrl+P");
@@ -2312,8 +2343,8 @@ protected:
         // -- Playback submenu --
         QMenu *pbMenu = menu.addMenu("Playback");
         pbMenu->setStyleSheet(menuStyle);
-        QAction *jumpTimeAct = pbMenu->addAction("Jump to time...\tJ");
-        QAction *jumpFileAct = pbMenu->addAction("Jump to file...\tCtrl+J");
+        QAction *jumpTimeAct = pbMenu->addAction("Jump to time...\tCtrl+J");
+        QAction *jumpFileAct = pbMenu->addAction("Jump to file...\tJ");
         pbMenu->addSeparator();
         
         QAction *shuffAct = pbMenu->addAction("Shuffle");
@@ -2385,6 +2416,7 @@ protected:
         else if (sel == aotAct) onToggleAlwaysOnTop(sel->isChecked());
         else if (sel == dsizeAct) onToggleDoubleSize();
         else if (sel == shadeAct) onToggleShadeMode();
+        else if (sel == easyMoveAct) easyMove = sel->isChecked();
         else if (sel == stopAfterAct) stopAfterCurrent = sel->isChecked();
         else if (sel == prefsAct) {
             PreferencesDialog *prefs = new PreferencesDialog(this, buildPreferencesState());
@@ -2699,6 +2731,13 @@ protected:
             isDraggingPos = true;
             seekDragPos = classicSeekPos(x);
             update();
+            return;
+        }
+
+        // EasyMove: anything that was not a control drags the window.
+        if (easyMove && event->button() == Qt::LeftButton) {
+            isDragging = !waSystemMove(this);
+            dragPosition = waMouseGlobalPos(event) - frameGeometry().topLeft();
             return;
         }
         
@@ -3143,6 +3182,11 @@ protected:
         }
 
         if (nextPlayer && waSource(nextPlayer).isValid() && !shuffleOn) {
+            // The next player may already be running for a crossfade. Drop the
+            // fade flag without pausing it, then let the normal gapless swap
+            // take the PCM tap. The buffer output itself is not destroyed.
+            crossfadeActive = false;
+            crossfadeOutGain = 1.f;
             std::swap(player, nextPlayer);
             std::swap(audioOutput, nextAudioOutput);
             attachActivePlayerOutputs();
@@ -3232,6 +3276,7 @@ protected:
     
 public:
     void playTrack(const QString &fileName) {
+        cancelCrossfade();
         if (retiring || fileName.isEmpty()) return;
         // Drop in-flight DNS from the previous track before starting this one.
         // playUrl / playFile bump the generation again for their own callbacks.
@@ -3304,11 +3349,60 @@ public:
     // Apply volume to audio outputs — respects EQ DSP path
     // When EQ DSP is active, volume is applied in the DSP chain, not via QAudioOutput
     void applyVolume() {
+        if (crossfadeActive)
+            return;
         if (!eqDspActive) {
             waSetOutputVolume(player, audioOutput, volume / 255.0f);
         }
         // nextAudioOutput always gets volume (it plays before DSP takes over)
         waSetOutputVolume(nextPlayer, nextAudioOutput, volume / 255.0f);
+    }
+
+    // Stop an in-progress crossfade and restore the saved volume. Used by
+    // manual next, previous, and playTrack. Does not destroy either player
+    // or the PCM tap.
+    void cancelCrossfade() {
+        if (!crossfadeActive && crossfadeOutGain == 1.f)
+            return;
+        crossfadeActive = false;
+        crossfadeOutGain = 1.f;
+        if (nextPlayer && nextPlayer->playbackState() == QMediaPlayer::PlayingState)
+            nextPlayer->pause();
+        applyVolume();
+    }
+
+    void tickCrossfade() {
+        if (!player || retiring)
+            return;
+        const qint64 dur = player->duration();
+        const qint64 pos = player->position();
+        if (!crossfadeWouldStart(pos, dur) && !crossfadeActive)
+            return;
+        if (!crossfadeOn || crossfadeSeconds <= 0 || dur <= 0 ||
+            shuffleOn || (repeatOn && repeatTrack) ||
+            !nextPlayer || !waSource(nextPlayer).isValid()) {
+            if (crossfadeActive)
+                cancelCrossfade();
+            return;
+        }
+        const qint64 windowMs = qint64(crossfadeSeconds) * 1000;
+        const qint64 remain = dur - pos;
+        if (remain > windowMs) {
+            if (crossfadeActive)
+                cancelCrossfade();
+            return;
+        }
+        if (!crossfadeActive) {
+            crossfadeActive = true;
+            waSetOutputVolume(nextPlayer, nextAudioOutput, 0.f);
+            nextPlayer->play();
+        }
+        const float t = qBound(0.f, 1.f - float(remain) / float(windowMs), 1.f);
+        crossfadeOutGain = 1.f - t;
+        const float full = volume / 255.f;
+        if (!eqDspActive)
+            waSetOutputVolume(player, audioOutput, full * crossfadeOutGain);
+        waSetOutputVolume(nextPlayer, nextAudioOutput, full * t);
     }
 
     // Preferences > Playback > "Fade on stop/pause". Ramps the active output volume down before
@@ -3350,6 +3444,7 @@ public:
     }
     
     void updateDisplay() {
+        tickCrossfade();
         update();
     }
 
@@ -3415,6 +3510,7 @@ public:
         s.setValue("alwaysOnTop", alwaysOnTop);
         s.setValue("doubleSize", doubleSize);
         s.setValue("shadeMode", shadeMode);
+        s.setValue("easyMove", easyMove);
         s.setValue("stopAfterCurrent", stopAfterCurrent);
         s.setValue("showSongNotifications", showSongNotifications);
         s.endGroup();
@@ -3428,6 +3524,8 @@ public:
         s.setValue("playbackPriority", playbackPriorityIndex);
         s.setValue("continuePlaybackOnStartup", continuePlaybackOnStartup);
         s.setValue("fadeOnStopPause", fadeOnStopPause);
+        s.setValue("crossfade", crossfadeOn);
+        s.setValue("crossfadeSeconds", crossfadeSeconds);
         s.setValue("saFalloffSpeed", saFalloffSpeed);
         s.setValue("saPeakFalloffSpeed", saPeakFalloffSpeed);
         s.setValue("showPeakDots", showPeakDots);
@@ -3473,6 +3571,7 @@ public:
         alwaysOnTop = s.value("alwaysOnTop", false).toBool();
         doubleSize = s.value("doubleSize", false).toBool();
         shadeMode = s.value("shadeMode", false).toBool();
+        easyMove = s.value("easyMove", false).toBool();
         applyWindowSize();
         stopAfterCurrent = s.value("stopAfterCurrent", false).toBool();
         showSongNotifications = s.value("showSongNotifications", true).toBool();
@@ -3492,6 +3591,8 @@ public:
         applyPlaybackPriority();
         continuePlaybackOnStartup = s.value("continuePlaybackOnStartup", false).toBool();
         fadeOnStopPause = s.value("fadeOnStopPause", false).toBool();
+        crossfadeOn = s.value("crossfade", false).toBool();
+        crossfadeSeconds = qBound(0, s.value("crossfadeSeconds", 3).toInt(), 10);
         saFalloffSpeed = s.value("saFalloffSpeed", 1).toInt();
         saPeakFalloffSpeed = s.value("saPeakFalloffSpeed", 1).toInt();
         showPeakDots = s.value("showPeakDots", true).toBool();
@@ -3589,6 +3690,11 @@ private:
     int playbackPriorityIndex = 3;   // combo index: 0=Idle .. 5=Highest, 3=Normal
     bool continuePlaybackOnStartup = false;
     bool fadeOnStopPause = false;
+    bool easyMove = false;
+    bool crossfadeOn = false;
+    int crossfadeSeconds = 3;
+    bool crossfadeActive = false;
+    float crossfadeOutGain = 1.f;
     int saFalloffSpeed = 1;          // 0=Slow, 1=Medium, 2=Fast, 3=Fastest
     int saPeakFalloffSpeed = 1;
     bool showPeakDots = true;
@@ -3772,6 +3878,8 @@ private:
         st.stopAfterCurrent = stopAfterCurrent;
         st.continuePlaybackOnStartup = continuePlaybackOnStartup;
         st.fadeOnStopPause = fadeOnStopPause;
+        st.crossfadeOn = crossfadeOn;
+        st.crossfadeSeconds = crossfadeSeconds;
         if (playlistWindow) {
             st.useCustomPlaylistFont = playlistWindow->customFontEnabled();
             st.playlistFontFamily = playlistWindow->fontFamily();
@@ -3818,6 +3926,12 @@ private:
             continuePlaybackOnStartup = value.toBool();
         } else if (key == "fadeOnStopPause") {
             fadeOnStopPause = value.toBool();
+        } else if (key == "crossfade") {
+            crossfadeOn = value.toBool();
+            if (!crossfadeOn)
+                cancelCrossfade();
+        } else if (key == "crossfadeSeconds") {
+            crossfadeSeconds = qBound(0, value.toInt(), 10);
         } else if (key == "saFalloff") {
             saFalloffSpeed = value.toInt();
         } else if (key == "saPeakFalloff") {

@@ -378,9 +378,20 @@ QWidget *PreferencesDialog::createPlaybackPage() {
         alwaysContinue->setChecked(initState.continuePlaybackOnStartup);
         QCheckBox *fadeOnStop = new QCheckBox("Fade on stop/pause", page);
         fadeOnStop->setChecked(initState.fadeOnStopPause);
+        QCheckBox *crossfade = new QCheckBox("Crossfade to the next track", page);
+        crossfade->setChecked(initState.crossfadeOn);
+        QSpinBox *crossfadeSeconds = new QSpinBox(page);
+        crossfadeSeconds->setRange(0, 10);
+        crossfadeSeconds->setValue(qBound(0, initState.crossfadeSeconds, 10));
+        crossfadeSeconds->setSuffix(" s");
+        QHBoxLayout *crossfadeRow = new QHBoxLayout();
+        crossfadeRow->addWidget(crossfade);
+        crossfadeRow->addWidget(crossfadeSeconds);
+        crossfadeRow->addStretch();
         advLayout->addWidget(stopAfterCheck);
         advLayout->addWidget(alwaysContinue);
         advLayout->addWidget(fadeOnStop);
+        advLayout->addLayout(crossfadeRow);
         layout->addWidget(advGroup);
 
         connect(stopAfterCheck, &QCheckBox::toggled, this, [this](bool v) { emit settingChanged("stopAfterCurrent", v); });
@@ -390,6 +401,10 @@ QWidget *PreferencesDialog::createPlaybackPage() {
             [this](bool v) { emit settingChanged("continuePlaybackOnStartup", v); });
         connect(fadeOnStop, &QCheckBox::toggled, this,
             [this](bool v) { emit settingChanged("fadeOnStopPause", v); });
+        connect(crossfade, &QCheckBox::toggled, this,
+            [this](bool v) { emit settingChanged("crossfade", v); });
+        connect(crossfadeSeconds, QOverload<int>::of(&QSpinBox::valueChanged), this,
+            [this](int v) { emit settingChanged("crossfadeSeconds", v); });
 
         layout->addStretch();
         return page;
