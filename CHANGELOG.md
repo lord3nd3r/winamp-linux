@@ -19,6 +19,11 @@ Release package text that only repeats the distro matrix is summarized, not copi
 - Disc support is optional (`-DENABLE_DISC=OFF`, or leave the libraries uninstalled). Missing libraries leave the menu items disabled, with a tooltip that names the library.
 - Common video files (`.avi`, `.mkv`, `.mp4`, `.m4v`, `.webm`, `.mov`, `.mpg`, `.mpeg`, `.wmv`, `.ogv`) are in the open dialog and play in the video window. Advancing to an audio track closes that window. Audio, the equalizer, and the visualizer keep using the same player.
 - The video window has a right-click menu: fullscreen (also double-click and Alt+Enter; Esc leaves fullscreen), 50/100/200 percent of the video size, keep aspect ratio, always on top, transport, and close. Always on top, aspect, and the last size are saved.
+- The video window uses the skin's `video.bmp` (Winamp 5 classic layout), then the bundled default `video.bmp`, then the playlist frame from `pledit.bmp`. It has a title bar, borders, bottom buttons, a resize grip, and it docks with the other windows.
+
+### Fixed
+
+- Toggling always-on-top on the video window no longer blanks the picture. The flag is set on the native window, and the player reattaches the video widget after that change and after fullscreen, without restarting playback.
 
 ### Fixed
 

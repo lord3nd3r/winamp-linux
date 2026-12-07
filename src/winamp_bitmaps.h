@@ -37,6 +37,7 @@ public:
         shufrep = loadBmp("SHUFREP.BMP");
         eqmain = loadBmp("Eqmain.bmp");
         pledit = loadBmp("Pledit.bmp");
+        video = loadBmp("video.bmp");
         
         // Load custom visualization colors if present (Windows viscolor.txt format)
         loadVisColors(basePath);
@@ -67,11 +68,12 @@ public:
         tryLoad(shufrep, "SHUFREP.BMP");
         tryLoad(eqmain, "Eqmain.bmp");
         tryLoad(pledit, "Pledit.bmp");
+        tryLoad(video, "video.bmp");
     }
     
     QPixmap main, cbuttons, titlebar, numbers, numbers_ex, text;
     QPixmap playpaus, monoster, posbar, volume, balance, shufrep;
-    QPixmap eqmain, pledit;
+    QPixmap eqmain, pledit, video;
     QString basePath;
     
 private:

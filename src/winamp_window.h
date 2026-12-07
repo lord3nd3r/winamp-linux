@@ -194,6 +194,7 @@ public:
                 player->stop();
             update();
         });
+        connect(videoWindow, &VideoWindow::videoOutputLost, this, [this] { reattachVideoOutput(); });
         
         // Create media library window (hidden by default)
         mediaLibraryWindow = new MediaLibraryWindow(this);
@@ -260,6 +261,8 @@ public:
             eqWindow->followMain();
         if (playlistWindow && playlistWindow->isVisible() && playlistWindow->isSnapped())
             playlistWindow->followMain();
+        if (videoWindow && videoWindow->isVisible())
+            videoWindow->followMain();
     }
     
     ~WinampWindow() {
@@ -615,10 +618,23 @@ public slots:
         }
     }
 
+    void reattachVideoOutput() {
+        if (!player || !videoWindow)
+            return;
+        const bool visible = videoWindow->isVisible();
+        player->setVideoOutput(static_cast<QVideoWidget *>(nullptr));
+        player->setVideoOutput(videoWindow->getVideoWidget());
+        if (nextPlayer)
+            nextPlayer->setVideoOutput(static_cast<QVideoWidget *>(nullptr));
+        if (visible)
+            videoWindow->show();
+    }
+
     void onToggleAlwaysOnTop(bool checked) {
         alwaysOnTop = checked;
-        setWindowFlag(Qt::WindowStaysOnTopHint, checked);
-        show(); // Re-show to apply the flag change
+        waSetStayOnTop(this, checked);
+        reattachVideoOutput();
+        show();
     }
     
     // Classic window size: 275x116 (275x14 shaded), scaled 2x in double-size mode.
@@ -732,6 +748,8 @@ public slots:
             eqWindow->setFixedSize(275, 116);
         }
         eqWindow->update();
+        if (videoWindow)
+            videoWindow->update();
 
         QSettings s(configPath(), QSettings::IniFormat);
         activeSkinPath = source;
@@ -2712,8 +2730,9 @@ protected:
             // AOT (Always On Top) button
             if (y < 40) {
                 alwaysOnTop = !alwaysOnTop;
-                setWindowFlag(Qt::WindowStaysOnTopHint, alwaysOnTop);
-                show(); // Re-show to apply flag change
+                waSetStayOnTop(this, alwaysOnTop);
+                reattachVideoOutput();
+                show();
                 update();
                 return;
             }
@@ -2964,6 +2983,7 @@ protected:
                 // Re-attract children that were near snap edges after the drag
                 if (eqWindow) eqWindow->checkSnap();
                 if (playlistWindow) playlistWindow->checkSnap();
+                if (videoWindow) videoWindow->checkSnap();
                 reflowDockedWindows();
             }
             if (modernDraggingSeek || modernDraggingVolume) {
@@ -3276,6 +3296,8 @@ protected:
             metaTitle = newMetaTitle;
         }
         updateTrayTooltip();
+        if (videoWindow)
+            videoWindow->setStatusText(metaTitle);
     }
 
     void handleActiveMediaStatus(QMediaPlayer *source, QMediaPlayer::MediaStatus status) {
@@ -3454,6 +3476,8 @@ public:
             // TagLib first (Winamp 2.x reads ID3 on open); Qt Multimedia may refine later.
             routeVideoWindow(fileName);
             metaTitle = TagMetadata::displayTitle(fileName);
+            if (videoWindow)
+                videoWindow->setStatusText(metaTitle);
             {
                 MediaAudioInfo ainfo = TagMetadata::readAudioInfo(fileName);
                 if (ainfo.bitrateKbps > 0)
@@ -3788,7 +3812,7 @@ public:
         stopAfterCurrent = s.value("stopAfterCurrent", false).toBool();
         showSongNotifications = s.value("showSongNotifications", true).toBool();
         if (alwaysOnTop) {
-            setWindowFlag(Qt::WindowStaysOnTopHint, true);
+            waSetStayOnTop(this, true);
             show();
         }
         s.endGroup();

@@ -82,6 +82,8 @@ private slots:
     void testEasyMoveAndCrossfadeSettings();
     void testCueTrackBounds();
     void testVideoWindowMenuState();
+    void testVideoFrameSpritesAndFallback();
+    void testVideoStaysAttachedWhenAlwaysOnTop();
 };
 
 void TestPlayback::testGaplessSwapFollowsActivePlayer() {
@@ -460,13 +462,13 @@ void TestPlayback::testVideoWindowMenuState() {
 
     findVideoAction(menu, QStringLiteral("50%"))->trigger();
     QCOMPARE(window.sizePercent(), 50);
-    QCOMPARE(window.width(), 320 + 12);
-    QCOMPARE(window.height(), 240 + 12);
+    QCOMPARE(window.width(), 320 + VideoBmpLayout::leftW + VideoBmpLayout::rightW);
+    QCOMPARE(window.height(), 240 + VideoBmpLayout::titleH + VideoBmpLayout::bottomH);
 
     findVideoAction(menu, QStringLiteral("200%"))->trigger();
     QCOMPARE(window.sizePercent(), 200);
-    QCOMPARE(window.width(), 1280 + 12);
-    QCOMPARE(window.height(), 960 + 12);
+    QCOMPARE(window.width(), 1280 + VideoBmpLayout::leftW + VideoBmpLayout::rightW);
+    QCOMPARE(window.height(), 960 + VideoBmpLayout::titleH + VideoBmpLayout::bottomH);
 
     QAction *aspect = findVideoAction(menu, QStringLiteral("Keep aspect ratio"));
     QVERIFY(aspect->isChecked());
@@ -494,9 +496,42 @@ void TestPlayback::testVideoWindowMenuState() {
     restored.setNativeVideoSize(QSize(640, 480));
     restored.loadSettings(settings);
     QCOMPARE(restored.sizePercent(), 200);
-    QCOMPARE(restored.width(), 1280 + 12);
+    QCOMPARE(restored.width(), 1280 + VideoBmpLayout::leftW + VideoBmpLayout::rightW);
     QVERIFY(!restored.keepAspect());
     QVERIFY(restored.alwaysOnTop());
+    menu->deleteLater();
+}
+
+void TestPlayback::testVideoFrameSpritesAndFallback() {
+    const QString root = QString::fromUtf8(QT_TESTCASE_SOURCEDIR);
+    QPixmap video(root + QStringLiteral("/skins/default/video.bmp"));
+    QVERIFY2(!video.isNull(), qPrintable(root));
+    QVERIFY(VideoBmpLayout::fits(video.size()));
+    QCOMPARE(video.size(), QSize(234, 119));
+    QCOMPARE(resolveVideoFrame(true, true), VideoFrameKind::VideoBmp);
+    QCOMPARE(resolveVideoFrame(false, true), VideoFrameKind::Pledit);
+    QCOMPARE(resolveVideoFrame(false, false), VideoFrameKind::None);
+    QPixmap pledit(root + QStringLiteral("/skins/default/Pledit.bmp"));
+    QVERIFY(!pledit.isNull());
+    QVERIFY(!VideoBmpLayout::fits(QSize()));
+}
+
+void TestPlayback::testVideoStaysAttachedWhenAlwaysOnTop() {
+    WinampWindow window;
+    window.videoWindow->show();
+    QVERIFY(window.videoWindow->windowHandle());
+    QObject *before = window.player->videoOutput();
+    QVERIFY(before);
+    QCOMPARE(before, static_cast<QObject *>(window.videoWindow->getVideoWidget()));
+    QMenu *menu = window.videoWindow->createContextMenu();
+    QAction *top = findVideoAction(menu, QStringLiteral("Always on top"));
+    QVERIFY(top);
+    top->trigger();
+    QCOMPARE(window.player->videoOutput(), before);
+    QVERIFY(window.videoWindow->alwaysOnTop());
+    top->trigger();
+    QCOMPARE(window.player->videoOutput(), before);
+    QVERIFY(!window.videoWindow->alwaysOnTop());
     menu->deleteLater();
 }
 

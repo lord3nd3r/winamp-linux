@@ -318,6 +318,20 @@ static inline bool waCanPositionWindows() {
     return QGuiApplication::platformName() != QLatin1String("wayland");
 }
 
+// Stays-on-top without QWidget::setWindowFlags(), which destroys and recreates
+// the native window. A recreated window drops QVideoWidget's surface.
+static inline void waSetStayOnTop(QWidget *widget, bool on) {
+    if (!widget)
+        return;
+    const bool wasVisible = widget->isVisible();
+    if (QWindow *handle = widget->windowHandle())
+        handle->setFlag(Qt::WindowStaysOnTopHint, on);
+    else
+        widget->setWindowFlag(Qt::WindowStaysOnTopHint, on);
+    if (wasVisible)
+        widget->show();
+}
+
 static inline bool waSystemMove(QWidget *w) {
 #if QT_VERSION >= QT_VERSION_CHECK(5, 15, 0)
     QWindow *h = w->window()->windowHandle();
