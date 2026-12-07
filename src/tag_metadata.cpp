@@ -190,6 +190,21 @@ bool writeMpegTags(TagLib::MPEG::File &mpeg, const MediaTags &tags) {
 #endif
 }
 
+QString fileSuffix(const QString &path) {
+    QString clean = path.trimmed();
+    const int hash = clean.indexOf(QLatin1Char('#'));
+    if (hash >= 0)
+        clean.truncate(hash);
+    const int query = clean.indexOf(QLatin1Char('?'));
+    if (query >= 0)
+        clean.truncate(query);
+    return QFileInfo(clean).suffix().toLower();
+}
+
+bool suffixIn(const QString &path, const QStringList &suffixes) {
+    return suffixes.contains(fileSuffix(path));
+}
+
 QString formatFromMimeOrExt(const QString &path, TagLib::File *file) {
     if (dynamic_cast<TagLib::MPEG::File *>(file))
         return QStringLiteral("MPEG");
@@ -226,22 +241,49 @@ bool canTagFile(const QString &filePath) {
     return fi.exists() && fi.isFile() && fi.isReadable();
 }
 
+bool isVideoContainer(const QString &filePath) {
+    return suffixIn(filePath, {
+        QStringLiteral("avi"), QStringLiteral("mkv"), QStringLiteral("mp4"),
+        QStringLiteral("m4v"), QStringLiteral("webm"), QStringLiteral("mov"),
+        QStringLiteral("mpg"), QStringLiteral("mpeg"), QStringLiteral("wmv"),
+        QStringLiteral("ogv")
+    });
+}
+
+bool isMpegAudioFile(const QString &filePath) {
+    return suffixIn(filePath, {
+        QStringLiteral("mp3"), QStringLiteral("mp2"), QStringLiteral("mpa")
+    });
+}
+
+bool isKnownAudioFile(const QString &filePath) {
+    if (isMpegAudioFile(filePath))
+        return true;
+    return suffixIn(filePath, {
+        QStringLiteral("wav"), QStringLiteral("flac"), QStringLiteral("ogg"),
+        QStringLiteral("oga"), QStringLiteral("opus"), QStringLiteral("m4a"),
+        QStringLiteral("aac"), QStringLiteral("wma"), QStringLiteral("aiff"),
+        QStringLiteral("aif"), QStringLiteral("aifc"), QStringLiteral("wv")
+    });
+}
+
 MediaTags readTags(const QString &filePath) {
     MediaTags out;
-    if (!canTagFile(filePath))
+    if (!canTagFile(filePath) || isVideoContainer(filePath) || !isKnownAudioFile(filePath))
         return out;
 
     const QByteArray pathUtf8 = QFile::encodeName(filePath);
     TagLib::FileName fn(pathUtf8.constData());
 
-    // MPEG path: explicit ID3v1/v2 handling
-    {
-        TagLib::MPEG::File mpeg(fn, true, TagLib::AudioProperties::Accurate);
+    // Tags only. Duration is read elsewhere, so do not scan audio frames.
+    if (isMpegAudioFile(filePath)) {
+        TagLib::MPEG::File mpeg(fn, false);
         if (mpeg.isValid())
             return readMpegTags(mpeg);
+        return out;
     }
 
-    TagLib::FileRef ref(fn, true, TagLib::AudioProperties::Accurate);
+    TagLib::FileRef ref(fn, false);
     if (ref.isNull() || !ref.tag())
         return out;
     out = extractTagFields(ref.tag());
@@ -260,19 +302,28 @@ bool writeTags(const QString &filePath, const MediaTags &tags, QString *errorOut
         return false;
     }
 
+    if (isVideoContainer(filePath) || !isKnownAudioFile(filePath)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Unsupported or unreadable audio format.");
+        return false;
+    }
+
     const QByteArray pathUtf8 = QFile::encodeName(filePath);
     TagLib::FileName fn(pathUtf8.constData());
 
-    {
+    if (isMpegAudioFile(filePath)) {
         TagLib::MPEG::File mpeg(fn, false);
-        if (mpeg.isValid()) {
-            if (!writeMpegTags(mpeg, tags)) {
+        if (!mpeg.isValid()) {
+            if (errorOut)
+                *errorOut = QStringLiteral("Failed to save MPEG ID3 tags.");
+            return false;
+        }
+        if (!writeMpegTags(mpeg, tags)) {
                 if (errorOut)
                     *errorOut = QStringLiteral("Failed to save MPEG ID3 tags.");
                 return false;
             }
-            return true;
-        }
+        return true;
     }
 
     TagLib::FileRef ref(fn, false);
@@ -302,12 +353,22 @@ bool stripTags(const QString &filePath, QString *errorOut) {
         return false;
     }
 
+    if (isVideoContainer(filePath) || !isKnownAudioFile(filePath)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Unsupported or unreadable audio format.");
+        return false;
+    }
+
     const QByteArray pathUtf8 = QFile::encodeName(filePath);
     TagLib::FileName fn(pathUtf8.constData());
 
-    TagLib::MPEG::File mpeg(fn, false);
-    if (mpeg.isValid()) {
-        // Strip all tag blocks (classic "remove ID3" behavior).
+    if (isMpegAudioFile(filePath)) {
+        TagLib::MPEG::File mpeg(fn, false);
+        if (!mpeg.isValid()) {
+            if (errorOut)
+                *errorOut = QStringLiteral("Failed to strip ID3 tags.");
+            return false;
+        }
         mpeg.strip(TagLib::MPEG::File::AllTags);
         if (!mpeg.save()) {
             if (errorOut)
@@ -337,13 +398,13 @@ bool stripTags(const QString &filePath, QString *errorOut) {
 
 MediaAudioInfo readAudioInfo(const QString &filePath) {
     MediaAudioInfo info;
-    if (!canTagFile(filePath))
+    if (!canTagFile(filePath) || isVideoContainer(filePath) || !isKnownAudioFile(filePath))
         return info;
 
     const QByteArray pathUtf8 = QFile::encodeName(filePath);
     TagLib::FileName fn(pathUtf8.constData());
 
-    TagLib::FileRef ref(fn, true, TagLib::AudioProperties::Accurate);
+    TagLib::FileRef ref(fn, true, TagLib::AudioProperties::Fast);
     if (ref.isNull() || !ref.file())
         return info;
 
@@ -370,7 +431,7 @@ MediaAudioInfo readAudioInfo(const QString &filePath) {
 }
 
 qint64 mediaLengthMs(const QString &filePath) {
-    if (!canTagFile(filePath))
+    if (!canTagFile(filePath) || isVideoContainer(filePath) || !isKnownAudioFile(filePath))
         return 0;
 
     const QByteArray pathUtf8 = QFile::encodeName(filePath);

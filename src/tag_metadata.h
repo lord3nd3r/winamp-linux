@@ -62,4 +62,9 @@ QString sortTitleKey(const QString &filePath);
 // True if path looks like a local media file we can open with TagLib.
 bool canTagFile(const QString &filePath);
 
+// Video containers are not opened with TagLib. Playback shows them in the
+// video window. MPEG::File is only used for .mp3, .mp2, and .mpa.
+bool isVideoContainer(const QString &filePath);
+bool isMpegAudioFile(const QString &filePath);
+
 } // namespace TagMetadata

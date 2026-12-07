@@ -325,6 +325,7 @@ public:
         pendingStreamUrl = QUrl();
         cleanupNetworkStream();
         currentFile = file;
+        routeVideoWindow(file);
         waSetSource(player, QUrl::fromLocalFile(file));
         player->play();
         // A drop or bookmark must not keep the previous track's preloaded
@@ -381,6 +382,7 @@ public:
                 return;
             }
             currentFile = url;
+            routeVideoWindow(url);
             waSetSource(player, parsed);
             player->play();
             updateTrayTooltip();
@@ -1697,6 +1699,7 @@ public:
 #endif
         waSetNetworkStream(player, streamReply, url);
         currentFile = url.toString();
+        routeVideoWindow(currentFile);
         player->play();
         updateTrayTooltip();
 
@@ -3068,6 +3071,7 @@ protected:
                 return;
             }
             currentFile = fileName;
+            routeVideoWindow(fileName);
             waSetSource(player, QUrl::fromLocalFile(fileName));
             player->play();
             playlistWindow->addTrack(fileName);
@@ -3092,7 +3096,9 @@ protected:
                     if (fi.isDir()) {
                         // Add all audio files from directory
                         QDir dir(path);
-                        QStringList filters = {"*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a", "*.aac"};
+                        QStringList filters = {"*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a", "*.aac",
+                                               "*.avi", "*.mkv", "*.mp4", "*.m4v", "*.webm", "*.mov",
+                                               "*.mpg", "*.mpeg", "*.wmv", "*.ogv"};
                         QStringList files = dir.entryList(filters, QDir::Files, QDir::Name);
                         for (const QString &f : files)
                             playlistWindow->addTrack(dir.absoluteFilePath(f));
@@ -3161,15 +3167,20 @@ protected:
     void applyVideoAvailability(bool hasVideo) {
         if (!videoWindow)
             return;
-        videoWindow->setHasVideo(hasVideo);
-        if (!hasVideo && discChapterNav)
-            return;
-        if (hasVideo) {
+        const bool want = playingVideoFile || discChapterNav;
+        videoWindow->setHasVideo(want && (hasVideo || playingVideoFile || discChapterNav));
+        if (want) {
             videoWindow->show();
             videoWindow->raise();
         } else {
+            videoWindow->setHasVideo(false);
             videoWindow->hide();
         }
+    }
+
+    void routeVideoWindow(const QString &path) {
+        playingVideoFile = TagMetadata::isVideoContainer(path);
+        applyVideoAvailability(playingVideoFile);
     }
 
     void syncVideoFromActivePlayer() {
@@ -3318,6 +3329,7 @@ protected:
             } else if (!loc.isEmpty()) {
                 currentFile = loc;
             }
+            routeVideoWindow(currentFile);
 
             if (!currentFile.isEmpty())
                 RecentFilesManager::instance().addFile(currentFile);
@@ -3417,6 +3429,7 @@ public:
             mediaSampleRate = 0;
             mediaChannels = 0;
             // TagLib first (Winamp 2.x reads ID3 on open); Qt Multimedia may refine later.
+            routeVideoWindow(fileName);
             metaTitle = TagMetadata::displayTitle(fileName);
             {
                 MediaAudioInfo ainfo = TagMetadata::readAudioInfo(fileName);
@@ -3873,6 +3886,7 @@ private:
     QIODevice *cdPcm = nullptr;
     QVector<qint64> discChaptersMs;
     bool discChapterNav = false;
+    bool playingVideoFile = false;
     bool discErrorShown = false;
 
     void releaseCdPcm() {
@@ -3978,6 +3992,7 @@ private:
         if (playlistWindow)
             playlistWindow->notePlayingTrack(location);
         currentFile = location;
+        playingVideoFile = false;
         discErrorShown = false;
         mediaBitrate = 0;
         mediaSampleRate = 0;

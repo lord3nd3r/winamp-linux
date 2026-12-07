@@ -812,7 +812,8 @@ int PlaylistWindow::addCueTracks(const CueSheet &sheet) {
 void PlaylistWindow::addFolderAsync(const QString &dirPath, bool autoPlay) {
     const auto alive = folderScanAlive;
     QThread *thread = QThread::create([this, alive, dirPath, autoPlay]() {
-        QDirIterator it(dirPath, {"*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a", "*.aac", "*.wma", "*.opus"},
+        QDirIterator it(dirPath, {"*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a", "*.aac", "*.wma", "*.opus",
+                                 "*.avi", "*.mkv", "*.mp4", "*.m4v", "*.webm", "*.mov", "*.mpg", "*.mpeg", "*.wmv", "*.ogv"},
                         QDir::Files, QDirIterator::Subdirectories);
         QStringList files;
         while (it.hasNext()) {

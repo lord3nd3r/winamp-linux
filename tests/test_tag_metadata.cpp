@@ -2,6 +2,7 @@
 #include <QTemporaryDir>
 #include <QFile>
 #include <QFileInfo>
+#include <QElapsedTimer>
 #include <QProcess>
 #include <mpegfile.h>
 #include <id3v1tag.h>
@@ -16,6 +17,7 @@ private slots:
     void testWriteReadRoundTrip();
     void testId3v1KeepsLatin1PrefixAndWritesV23();
     void testStripTags();
+    void testLargeAviSkipsMpegScan();
 };
 
 void TestTagMetadata::testId3v1GenreList() {
@@ -216,6 +218,49 @@ void TestTagMetadata::testStripTags() {
     QVERIFY(r.valid);
     QVERIFY(r.title.isEmpty());
     QVERIFY(r.artist.isEmpty());
+}
+
+void TestTagMetadata::testLargeAviSkipsMpegScan() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("clip.avi"));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::WriteOnly));
+    QVERIFY(file.write("RIFF????AVI not-mpeg") > 0);
+    QVERIFY(file.resize(64 * 1024 * 1024));
+    file.close();
+
+    QElapsedTimer timer;
+    timer.start();
+    const MediaTags tags = TagMetadata::readTags(path);
+    const QString title = TagMetadata::displayTitle(path);
+    const qint64 length = TagMetadata::mediaLengthMs(path);
+    const MediaAudioInfo info = TagMetadata::readAudioInfo(path);
+    const qint64 elapsed = timer.elapsed();
+
+    QVERIFY(!tags.valid);
+    QCOMPARE(title, QStringLiteral("clip"));
+    QCOMPARE(length, qint64(0));
+    QVERIFY(!info.valid);
+    QVERIFY2(elapsed < 250, qPrintable(QStringLiteral("read took %1 ms").arg(elapsed)));
+
+    QVERIFY(TagMetadata::isVideoContainer(path));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("movie.MKV")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.mp4")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.m4v")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.webm")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.mov")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.mpg")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.mpeg")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.wmv")));
+    QVERIFY(TagMetadata::isVideoContainer(QStringLiteral("clip.ogv")));
+    QVERIFY(!TagMetadata::isVideoContainer(QStringLiteral("song.mp3")));
+    QVERIFY(!TagMetadata::isVideoContainer(QStringLiteral("song.m4a")));
+    QVERIFY(!TagMetadata::isVideoContainer(QStringLiteral("song.flac")));
+    QVERIFY(TagMetadata::isMpegAudioFile(QStringLiteral("song.mp3")));
+    QVERIFY(TagMetadata::isMpegAudioFile(QStringLiteral("song.MP2")));
+    QVERIFY(TagMetadata::isMpegAudioFile(QStringLiteral("song.mpa")));
+    QVERIFY(!TagMetadata::isMpegAudioFile(path));
 }
 
 QTEST_MAIN(TestTagMetadata)

@@ -17,6 +17,11 @@ Release package text that only repeats the distro matrix is summarized, not copi
 - Play Audio CD, from the main menu and the playlist File and right-click menus. libcdio reads the table of contents and CD-Text when the disc has it. Each track is a playlist row. GStreamer plays `cdda://` on the default drive; other drives and the FFmpeg backend are read with libcdio-paranoia into the normal player, so the EQ, visualizer, and PCM tap still run. There is no MusicBrainz or CDDB lookup.
 - Play DVD and Play Blu-ray. The main title opens in the video window and the main-window transport controls it, including chapter next and previous when the disc libraries report chapter times. An encrypted DVD asks for libdvdcss. A commercial Blu-ray asks for AACS keys. Those libraries and keys are not included.
 - Disc support is optional (`-DENABLE_DISC=OFF`, or leave the libraries uninstalled). Missing libraries leave the menu items disabled, with a tooltip that names the library.
+- Common video files (`.avi`, `.mkv`, `.mp4`, `.m4v`, `.webm`, `.mov`, `.mpg`, `.mpeg`, `.wmv`, `.ogv`) are in the open dialog and play in the video window. Advancing to an audio track closes that window. Audio, the equalizer, and the visualizer keep using the same player.
+
+### Fixed
+
+- Opening a large non-MP3 file no longer freezes the window. TagLib's MPEG reader is used only for `.mp3`, `.mp2`, and `.mpa`. Other audio uses a FileRef without a full frame scan. Video containers and unknown extensions skip TagLib and use the file name.
 
 ### Changed
 

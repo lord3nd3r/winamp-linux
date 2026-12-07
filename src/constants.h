@@ -33,9 +33,11 @@ inline constexpr const char *kWinampMenuStyle =
     "QMenu::item:disabled { color: #666; }"
     "QMenu::separator { height: 1px; background: #555; margin: 2px 4px; }";
 
-// Shared audio file filter string for all file dialogs
+// Shared open dialog. Video extensions play in the video window.
 inline constexpr const char *kAudioFileFilter =
-    "Audio Files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.wma *.opus *.cue);;All Files (*)";
+    "Audio Files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.wma *.opus *.cue);;"
+    "Video Files (*.avi *.mkv *.mp4 *.m4v *.webm *.mov *.mpg *.mpeg *.wmv *.ogv);;"
+    "All Files (*)";
 
 // Config file path helper
 static inline QString configPath() {
