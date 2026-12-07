@@ -47,9 +47,9 @@ flowchart TB
 | Equalizer UI | `src/equalizer.{h,cpp}` | 10 bands + preamp UI, snap-to-main |
 | EQ DSP | `src/eq_dsp.h` | EQ10 processing |
 | Plugins | `src/python_plugin.{h,cpp}` | Spawn host, dispatch RPC, restart backoff |
-| Tags | `src/tag_metadata.cpp` | TagLib read/write; MP3 saves ID3v2.3 |
+| Tags | `src/tag_metadata.cpp` | TagLib read/write. `MPEG::File` is only for `.mp3`, `.mp2`, and `.mpa`. MP3 saves ID3v2.3 |
 | Preferences | `src/preferences.{h,cpp}` | Settings UI and plugin manager |
-| Video | `src/video.{h,cpp}` | `QVideoWidget` host |
+| Video | `src/video.{h,cpp}` | Skinned `video.bmp` frame around `QVideoWidget`. Falls back to the default sheet, then `pledit.bmp`. Right-click menu, fullscreen, and snap |
 | Visualization | `src/milkdrop.h` | projectM GL window |
 | Media library | `src/media_library.h` | Filesystem browser |
 | MPRIS2 | `src/mpris2_adaptors.h` | D-Bus root and player adaptors |
@@ -91,7 +91,7 @@ winamp [options] [files-or-directories...]
 | Argument | Behavior |
 |----------|----------|
 | `-h` / `--help` | Print usage and exit |
-| `--version` | Print `Winamp 1.4.0` and exit |
+| `--version` | Print `Winamp 1.5.0` and exit |
 | *file* | Add to playlist; plays the first file unless `-enqueue` |
 | *directory* | Scan and add the folder asynchronously |
 | `-enqueue` / `--enqueue` | Add only; do not auto-start playback |

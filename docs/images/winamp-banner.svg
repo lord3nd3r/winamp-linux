@@ -79,5 +79,5 @@
   <text x="34" y="192" fill="#39ff14" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="12">128 kbps</text>
   <text x="150" y="192" fill="#39ff14" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="12">44 kHz</text>
   <text x="260" y="192" fill="#7dff57" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="12">stereo</text>
-  <text x="1048" y="192" fill="#9aa0a8" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="12" text-anchor="end">v1.4.0</text>
+  <text x="1048" y="192" fill="#9aa0a8" font-family="DejaVu Sans Mono, Liberation Mono, monospace" font-size="12" text-anchor="end">v1.5.0</text>
 </svg>

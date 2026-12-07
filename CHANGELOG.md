@@ -6,7 +6,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries come from the published GitHub release notes and the commits between tags.
 Release package text that only repeats the distro matrix is summarized, not copied in full.
 
-## [Unreleased]
+## [1.5.0] - 2026-12-06
 
 ### Added
 
@@ -23,11 +23,8 @@ Release package text that only repeats the distro matrix is summarized, not copi
 
 ### Fixed
 
-- Toggling always-on-top on the video window no longer blanks the picture. The flag is set on the native window, and the player reattaches the video widget after that change and after fullscreen, without restarting playback.
-
-### Fixed
-
 - Opening a large non-MP3 file no longer freezes the window. TagLib's MPEG reader is used only for `.mp3`, `.mp2`, and `.mpa`. Other audio uses a FileRef without a full frame scan. Video containers and unknown extensions skip TagLib and use the file name.
+- Toggling always-on-top on the video window no longer blanks the picture. The flag is set on the native window, and the player reattaches the video widget after that change and after fullscreen, without restarting playback.
 
 ### Changed
 
@@ -220,7 +217,7 @@ First beta. Pre-release. Packages: `.deb` (Debian / Ubuntu / Mint), `.rpm` (Fedo
 - Some plugins are not ported.
 - A Windows build was planned via CI and is not part of this release.
 
-[Unreleased]: https://github.com/lord3nd3r/winamp-linux/compare/v1.4.0...HEAD
+[1.5.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/lord3nd3r/winamp-linux/compare/v1.3.0...v1.3.1
 [1.3.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.2.2...v1.3.0
