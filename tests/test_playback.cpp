@@ -8,8 +8,11 @@
 #include <QUrl>
 #include <memory>
 
+#include <QMenu>
+#include <QAction>
 #include "../src/constants.h"
 #include "../src/winamp_window.h"
+#include "../src/video.h"
 #include "../src/global_hotkeys.h"
 
 bool g_isModernSkin = false;
@@ -78,6 +81,7 @@ private slots:
     void testManualNextSkipsCrossfade();
     void testEasyMoveAndCrossfadeSettings();
     void testCueTrackBounds();
+    void testVideoWindowMenuState();
 };
 
 void TestPlayback::testGaplessSwapFollowsActivePlayer() {
@@ -420,6 +424,80 @@ void TestPlayback::testStalePlaybackCallback() {
     QVERIFY(window.playbackGeneration > firstRequest);
     QVERIFY(!window.playbackCallbackCurrent(firstRequest));
     QVERIFY(window.playbackCallbackCurrent(window.playbackGeneration));
+}
+
+static QAction *findVideoAction(QMenu *menu, const QString &text) {
+    for (QAction *action : menu->actions()) {
+        if (action->text() == text)
+            return action;
+        if (action->menu()) {
+            if (QAction *nested = findVideoAction(action->menu(), text))
+                return nested;
+        }
+    }
+    return nullptr;
+}
+
+void TestPlayback::testVideoWindowMenuState() {
+    VideoWindow window;
+    window.setNativeVideoSize(QSize(640, 480));
+    QCOMPARE(window.sizePercent(), 100);
+    QVERIFY(window.keepAspect());
+    QVERIFY(!window.alwaysOnTop());
+
+    QMenu *menu = window.createContextMenu();
+    QVERIFY(findVideoAction(menu, QStringLiteral("Fullscreen\tAlt+Enter")));
+    QVERIFY(findVideoAction(menu, QStringLiteral("Play/Pause")));
+    QVERIFY(findVideoAction(menu, QStringLiteral("Stop")));
+    QVERIFY(findVideoAction(menu, QStringLiteral("Previous")));
+    QVERIFY(findVideoAction(menu, QStringLiteral("Next")));
+    QVERIFY(findVideoAction(menu, QStringLiteral("Close")));
+
+    int pauses = 0;
+    int closes = 0;
+    QObject::connect(&window, &VideoWindow::playPauseRequested, [&] { ++pauses; });
+    QObject::connect(&window, &VideoWindow::closeRequested, [&] { ++closes; });
+
+    findVideoAction(menu, QStringLiteral("50%"))->trigger();
+    QCOMPARE(window.sizePercent(), 50);
+    QCOMPARE(window.width(), 320 + 12);
+    QCOMPARE(window.height(), 240 + 12);
+
+    findVideoAction(menu, QStringLiteral("200%"))->trigger();
+    QCOMPARE(window.sizePercent(), 200);
+    QCOMPARE(window.width(), 1280 + 12);
+    QCOMPARE(window.height(), 960 + 12);
+
+    QAction *aspect = findVideoAction(menu, QStringLiteral("Keep aspect ratio"));
+    QVERIFY(aspect->isChecked());
+    aspect->trigger();
+    QVERIFY(!window.keepAspect());
+
+    QAction *top = findVideoAction(menu, QStringLiteral("Always on top"));
+    QVERIFY(!top->isChecked());
+    top->trigger();
+    QVERIFY(window.alwaysOnTop());
+    QVERIFY(window.windowFlags().testFlag(Qt::WindowStaysOnTopHint));
+
+    findVideoAction(menu, QStringLiteral("Play/Pause"))->trigger();
+    QCOMPARE(pauses, 1);
+    findVideoAction(menu, QStringLiteral("Close"))->trigger();
+    QCOMPARE(closes, 1);
+    QVERIFY(!window.isVisible());
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    QSettings settings(dir.filePath(QStringLiteral("winamp.conf")), QSettings::IniFormat);
+    window.saveSettings(settings);
+    settings.sync();
+    VideoWindow restored;
+    restored.setNativeVideoSize(QSize(640, 480));
+    restored.loadSettings(settings);
+    QCOMPARE(restored.sizePercent(), 200);
+    QCOMPARE(restored.width(), 1280 + 12);
+    QVERIFY(!restored.keepAspect());
+    QVERIFY(restored.alwaysOnTop());
+    menu->deleteLater();
 }
 
 QTEST_MAIN(TestPlayback)

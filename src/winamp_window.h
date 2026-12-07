@@ -180,6 +180,20 @@ public:
         videoWindow = new VideoWindow(this);
         videoWindow->hide();
         player->setVideoOutput(videoWindow->getVideoWidget());
+        connect(videoWindow, &VideoWindow::playPauseRequested, this, [this] { playOrResume(); });
+        connect(videoWindow, &VideoWindow::stopRequested, this, [this] {
+            if (player) player->stop();
+            update();
+        });
+        connect(videoWindow, &VideoWindow::previousRequested, this, [this] { playPrevious(); });
+        connect(videoWindow, &VideoWindow::nextRequested, this, [this] { playNext(); });
+        connect(videoWindow, &VideoWindow::closeRequested, this, [this] {
+            playingVideoFile = false;
+            discChapterNav = false;
+            if (player)
+                player->stop();
+            update();
+        });
         
         // Create media library window (hidden by default)
         mediaLibraryWindow = new MediaLibraryWindow(this);
@@ -3245,6 +3259,15 @@ protected:
         if (!title.isEmpty())
             newMetaTitle = artist.isEmpty() ? title : (artist + " - " + title);
 #endif
+        if (videoWindow) {
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            const QSize resolution = md.value(QMediaMetaData::Resolution).toSize();
+#else
+            const QSize resolution = player->metaData(QStringLiteral("Resolution")).toSize();
+#endif
+            if (!resolution.isEmpty())
+                videoWindow->setNativeVideoSize(resolution);
+        }
         if (!newMetaTitle.isEmpty() && newMetaTitle != metaTitle) {
             metaTitle = newMetaTitle;
             if (showSongNotifications && trayIcon)
@@ -3718,6 +3741,8 @@ public:
 
         eqWindow->saveSettings(s);
         playlistWindow->saveSettings(s);
+        if (videoWindow)
+            videoWindow->saveSettings(s);
         if (hotkeys)
             hotkeys->save(s);
 
@@ -3792,6 +3817,8 @@ public:
 
         eqWindow->loadSettings(s);
         playlistWindow->loadSettings(s);
+        if (videoWindow)
+            videoWindow->loadSettings(s);
         if (hotkeys) {
             hotkeys->load(s);
             hotkeys->apply();

@@ -18,6 +18,7 @@ Release package text that only repeats the distro matrix is summarized, not copi
 - Play DVD and Play Blu-ray. The main title opens in the video window and the main-window transport controls it, including chapter next and previous when the disc libraries report chapter times. An encrypted DVD asks for libdvdcss. A commercial Blu-ray asks for AACS keys. Those libraries and keys are not included.
 - Disc support is optional (`-DENABLE_DISC=OFF`, or leave the libraries uninstalled). Missing libraries leave the menu items disabled, with a tooltip that names the library.
 - Common video files (`.avi`, `.mkv`, `.mp4`, `.m4v`, `.webm`, `.mov`, `.mpg`, `.mpeg`, `.wmv`, `.ogv`) are in the open dialog and play in the video window. Advancing to an audio track closes that window. Audio, the equalizer, and the visualizer keep using the same player.
+- The video window has a right-click menu: fullscreen (also double-click and Alt+Enter; Esc leaves fullscreen), 50/100/200 percent of the video size, keep aspect ratio, always on top, transport, and close. Always on top, aspect, and the last size are saved.
 
 ### Fixed
 

@@ -2,6 +2,12 @@
 #include <QVideoWidget>
 #include <QPainter>
 #include <QMouseEvent>
+#include <QKeyEvent>
+#include <QContextMenuEvent>
+#include <QCloseEvent>
+#include <QMenu>
+#include <QAction>
+#include <QSettings>
 #include <QCoreApplication>
 #include "constants.h"
 #include "compat.h"
@@ -23,6 +29,10 @@ VideoWindow::VideoWindow(QWidget *parent) : QWidget(parent) {
         const int m = resizeMargin;
         videoWidget->setGeometry(m, m, 320 - 2 * m, 240 - 2 * m);
         videoWidget->setStyleSheet("background-color: black;");
+        videoWidget->setFocusPolicy(Qt::NoFocus);
+        videoWidget->setContextMenuPolicy(Qt::NoContextMenu);
+        videoWidget->installEventFilter(this);
+        applyAspectMode();
         
         // Load logo bitmap
         loadLogo();
@@ -80,11 +90,13 @@ void VideoWindow::showEvent(QShowEvent*) {
 
 void VideoWindow::keyPressEvent(QKeyEvent *event) {
         // F or F11 toggles fullscreen, Escape exits fullscreen or closes window
-        if (event->key() == Qt::Key_F || event->key() == Qt::Key_F11) {
+        const bool altEnter = event->key() == Qt::Key_Return &&
+                              (event->modifiers() & Qt::AltModifier);
+        if (event->key() == Qt::Key_F || event->key() == Qt::Key_F11 || altEnter) {
             toggleFullscreen();
         } else if (event->key() == Qt::Key_Escape) {
-            if (isFullScreen()) exitFullscreen();
-            else hide();
+            if (isFullScreen())
+                exitFullscreen();
         } else {
             QWidget::keyPressEvent(event);
         }
@@ -106,7 +118,7 @@ void VideoWindow::mousePressEvent(QMouseEvent *event) {
             isDragging = !waSystemMove(this);
             dragStartPos = waMouseGlobalPos(event) - frameGeometry().topLeft();
         } else if (event->button() == Qt::RightButton) {
-            // Could show context menu here
+            showContextMenu(waMouseGlobalPos(event));
         }
     }
 
@@ -230,6 +242,144 @@ void VideoWindow::exitFullscreen() {
         showNormal();
         wasFullscreen = false;
         emit fullscreenChanged(false);
+    }
+
+void VideoWindow::closeEvent(QCloseEvent *event) {
+        event->ignore();
+        if (isFullScreen())
+            exitFullscreen();
+        hide();
+        emit closeRequested();
+    }
+
+bool VideoWindow::eventFilter(QObject *watched, QEvent *event) {
+        if (watched != videoWidget)
+            return QWidget::eventFilter(watched, event);
+        if (event->type() == QEvent::MouseButtonPress) {
+            auto *mouse = static_cast<QMouseEvent *>(event);
+            if (mouse->button() == Qt::RightButton) {
+                showContextMenu(waMouseGlobalPos(mouse));
+                return true;
+            }
+        } else if (event->type() == QEvent::MouseButtonDblClick) {
+            toggleFullscreen();
+            return true;
+        } else if (event->type() == QEvent::ContextMenu) {
+            auto *menuEvent = static_cast<QContextMenuEvent *>(event);
+            showContextMenu(menuEvent->globalPos());
+            return true;
+        } else if (event->type() == QEvent::KeyPress) {
+            keyPressEvent(static_cast<QKeyEvent *>(event));
+            return true;
+        }
+        return QWidget::eventFilter(watched, event);
+    }
+
+void VideoWindow::setNativeVideoSize(const QSize &size) {
+        if (!size.isValid() || size.isEmpty() || size == nativeVideoSize)
+            return;
+        nativeVideoSize = size;
+        applyVideoSize();
+    }
+
+void VideoWindow::setSizePercent(int percent) {
+        if (percent != 50 && percent != 100 && percent != 200)
+            percent = 100;
+        sizePercentValue = percent;
+        applyVideoSize();
+    }
+
+void VideoWindow::setKeepAspect(bool on) {
+        keepAspectOn = on;
+        applyAspectMode();
+    }
+
+void VideoWindow::setAlwaysOnTop(bool on) {
+        alwaysOnTopOn = on;
+        const bool wasVisible = isVisible();
+        setWindowFlag(Qt::WindowStaysOnTopHint, on);
+        if (wasVisible)
+            show();
+    }
+
+void VideoWindow::applyAspectMode() {
+        videoWidget->setAspectRatioMode(keepAspectOn ? Qt::KeepAspectRatio : Qt::IgnoreAspectRatio);
+    }
+
+void VideoWindow::applyVideoSize() {
+        if (isFullScreen() || nativeVideoSize.isEmpty())
+            return;
+        const int videoW = qMax(1, nativeVideoSize.width() * sizePercentValue / 100);
+        const int videoH = qMax(1, nativeVideoSize.height() * sizePercentValue / 100);
+        resize(videoW + 2 * resizeMargin, videoH + 2 * resizeMargin);
+    }
+
+void VideoWindow::showContextMenu(const QPoint &globalPos) {
+        QMenu *menu = createContextMenu();
+        menu->exec(globalPos);
+        menu->deleteLater();
+    }
+
+QMenu *VideoWindow::createContextMenu() {
+        auto *menu = new QMenu(this);
+        menu->setStyleSheet(kWinampMenuStyle);
+        QAction *full = menu->addAction(QStringLiteral("Fullscreen\tAlt+Enter"));
+        connect(full, &QAction::triggered, this, &VideoWindow::toggleFullscreen);
+
+        QMenu *size = menu->addMenu(QStringLiteral("Size"));
+        size->setStyleSheet(kWinampMenuStyle);
+        const struct { const char *label; int percent; } sizes[] = {
+            {"50%", 50}, {"100%", 100}, {"200%", 200}
+        };
+        for (const auto &entry : sizes) {
+            QAction *action = size->addAction(QString::fromUtf8(entry.label));
+            action->setCheckable(true);
+            action->setChecked(sizePercentValue == entry.percent);
+            const int percent = entry.percent;
+            connect(action, &QAction::triggered, this, [this, percent] { setSizePercent(percent); });
+        }
+
+        QAction *aspect = menu->addAction(QStringLiteral("Keep aspect ratio"));
+        aspect->setCheckable(true);
+        aspect->setChecked(keepAspectOn);
+        connect(aspect, &QAction::triggered, this, [this, aspect] { setKeepAspect(aspect->isChecked()); });
+
+        QAction *top = menu->addAction(QStringLiteral("Always on top"));
+        top->setCheckable(true);
+        top->setChecked(alwaysOnTopOn);
+        connect(top, &QAction::triggered, this, [this, top] { setAlwaysOnTop(top->isChecked()); });
+
+        menu->addSeparator();
+        connect(menu->addAction(QStringLiteral("Play/Pause")), &QAction::triggered,
+                this, &VideoWindow::playPauseRequested);
+        connect(menu->addAction(QStringLiteral("Stop")), &QAction::triggered,
+                this, &VideoWindow::stopRequested);
+        connect(menu->addAction(QStringLiteral("Previous")), &QAction::triggered,
+                this, &VideoWindow::previousRequested);
+        connect(menu->addAction(QStringLiteral("Next")), &QAction::triggered,
+                this, &VideoWindow::nextRequested);
+        menu->addSeparator();
+        connect(menu->addAction(QStringLiteral("Close")), &QAction::triggered, this, &VideoWindow::close);
+        return menu;
+    }
+
+void VideoWindow::saveSettings(QSettings &settings) const {
+        settings.beginGroup(QStringLiteral("Video"));
+        settings.setValue(QStringLiteral("alwaysOnTop"), alwaysOnTopOn);
+        settings.setValue(QStringLiteral("keepAspect"), keepAspectOn);
+        settings.setValue(QStringLiteral("sizePercent"), sizePercentValue);
+        settings.endGroup();
+    }
+
+void VideoWindow::loadSettings(QSettings &settings) {
+        settings.beginGroup(QStringLiteral("Video"));
+        setKeepAspect(settings.value(QStringLiteral("keepAspect"), true).toBool());
+        int percent = settings.value(QStringLiteral("sizePercent"), 100).toInt();
+        if (percent != 50 && percent != 100 && percent != 200)
+            percent = 100;
+        setSizePercent(percent);
+        setAlwaysOnTop(settings.value(QStringLiteral("alwaysOnTop"), false).toBool());
+        settings.endGroup();
     }
 
 void VideoWindow::loadLogo() {
