@@ -301,7 +301,16 @@ void TestPlayback::testCrossfadeWouldStart() {
     window.repeatTrack = false;
     window.crossfadeOn = false;
     window.crossfadeSeconds = 3;
-    waSetSource(window.nextPlayer, QUrl(QStringLiteral("http://example.com/next.mp3")));
+    // Set the source directly: on Qt 6.8+ waSetSource() queues it behind any
+    // load still in progress, which made this check timing-dependent.
+    const QUrl next(QStringLiteral("http://example.com/next.mp3"));
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    waSourceGate().requests[window.nextPlayer].pending = false;
+    window.nextPlayer->setSource(next);
+#else
+    waSetSource(window.nextPlayer, next);
+#endif
+    QVERIFY(waSource(window.nextPlayer).isValid());
     QVERIFY(!window.crossfadeWouldStart(100000, 102000));
     window.crossfadeOn = true;
     QVERIFY(window.crossfadeWouldStart(100000, 102000));
