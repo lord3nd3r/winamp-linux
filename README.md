@@ -125,7 +125,6 @@ Terminal UI: `winamp --tui`. Keys for that mode are in [docs/ARCHITECTURE.md](do
 Plugins live in `~/.config/winamp/plugins/*.py`. Settings live in `~/.config/winamp/winamp.conf`.
 
 <p align="center">
-  <a href="https://3nd3r.net/paypal"><img src="https://img.shields.io/badge/Donate-PayPal-0070ba?style=flat-square&logo=paypal&logoColor=white&labelColor=14171b" alt="PayPal"></a>
   <a href="https://3nd3r.net/cashapp"><img src="https://img.shields.io/badge/Donate-Cash%20App-00d632?style=flat-square&logo=cashapp&logoColor=white&labelColor=14171b" alt="Cash App"></a>
   <a href="https://3nd3r.net/venmo"><img src="https://img.shields.io/badge/Donate-Venmo-008cff?style=flat-square&logo=venmo&logoColor=white&labelColor=14171b" alt="Venmo"></a>
   <a href="https://3nd3r.net/btc"><img src="https://img.shields.io/badge/Donate-BTC-f7931a?style=flat-square&logo=bitcoin&logoColor=white&labelColor=14171b" alt="BTC"></a>
