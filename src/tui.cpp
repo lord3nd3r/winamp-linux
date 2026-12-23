@@ -184,15 +184,11 @@ void WinampTui::parseInput() {
             case 'A': nudgeVolume(+16); break;   // Up
             case 'B': nudgeVolume(-16); break;   // Down
             case 'C': {                          // Right = seek +5s
-                QMediaPlayer *p = win->getPlayer();
-                if (p->duration() > 0)
-                    p->setPosition(qMin(p->duration(), p->position() + 5000));
+                win->seekTrackMs(win->trackPositionMs() + 5000);
                 break;
             }
             case 'D': {                          // Left = seek -5s
-                QMediaPlayer *p = win->getPlayer();
-                if (p->duration() > 0)
-                    p->setPosition(qMax((qint64)0, p->position() - 5000));
+                win->seekTrackMs(win->trackPositionMs() - 5000);
                 break;
             }
             default: break;
@@ -231,9 +227,7 @@ void WinampTui::onMouse(int cb, int cx, int cy, bool press) {
         int s = j - 5;               // seek bar starts at content-index 5
         int seekW = kContentW - 6;
         if (s >= 0 && s <= seekW) {
-            QMediaPlayer *p = win->getPlayer();
-            if (p->duration() > 0)
-                p->setPosition((qint64)((double)s / seekW * p->duration()));
+            win->seekTrackMs(qint64(double(s) / seekW * win->trackLengthMs()));
         }
     } else if (r == volR) {
         int v = j - 5;               // volume bar starts at content-index 5
@@ -294,7 +288,7 @@ void WinampTui::startOrResume() {
     }
 }
 
-void WinampTui::doStop() { win->getPlayer()->stop(); }
+void WinampTui::doStop() { win->stopPlayback(); }
 void WinampTui::doNext() { win->playNext(); }
 void WinampTui::doPrev() { win->playPrevious(); }
 
@@ -353,21 +347,16 @@ void WinampTui::render() {
         if ((++scrollTick % 3) == 0) scrollPos++;  // slow the marquee down
     }
 
-    // --- Spectrum (downsample 75 FFT bands -> content columns) ---
+    // --- Spectrum ---
     // Full inner width so the analyzer spans border-to-border like Winamp's.
-    const float *spec = win->tuiSpectrum();
     const int cols_ = kContentW;
     static std::array<float, 256> smooth {};  // per-column decay, single instance
     std::array<int, 256> level {};            // eighths of a cell, 0..(rows*8)
     const int maxEighths = kSpectrumRows * 8;
     for (int c = 0; c < cols_ && c < 256; c++) {
-        int b0 = c * 75 / cols_;
-        int b1 = qMax(b0 + 1, (c + 1) * 75 / cols_);
-        float v = 0.f;
-        for (int b = b0; b < b1 && b < 75; b++) v = qMax(v, spec[b]);
-        v = qMin(1.0f, v * 1.15f);
+        const float v = qMin(1.0f, win->tuiSpectrum(c, cols_) * 1.15f);
         // Attack instantly, decay smoothly, so bars rise fast and fall gently.
-        smooth[c] = (v > smooth[c]) ? v : smooth[c] * 0.82f;
+        smooth[c] = playing ? qMax(v, smooth[c] * 0.82f) : 0.f;
         level[c] = (int)std::lround(smooth[c] * maxEighths);
     }
 
@@ -431,7 +420,7 @@ void WinampTui::render() {
     line(r++, "╟" + QString("─").repeated(kContentW) + "╢", kDimGreen);
 
     // --- Three rows: seven-segment clock | title / info / transport+time ---
-    qint64 pos = p->position(), dur = p->duration();
+    qint64 pos = win->trackPositionMs(), dur = win->trackLengthMs();
     auto clock = buildClock(formatTime(pos));
 
     int br = win->tuiBitrateKbps();

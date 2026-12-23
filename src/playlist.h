@@ -20,6 +20,7 @@
 #include <QVector>
 #include <QPair>
 #include "constants.h"
+#include "modern_layout.h"
 #include "translator.h"
 #include "bookmark_manager.h"
 #include "dialogs.h"
@@ -86,7 +87,10 @@ class PlaylistWindow : public QWidget {
 public:
     PlaylistWindow(WinampWindow *parent = nullptr);
     ~PlaylistWindow() override;
-    void addTrack(const QString &filePath);
+    void addTrack(const QString &filePath, const QString &cueTag = {});
+    bool savePlaylistFile(const QString &fileName) const;
+    bool loadPlaylistFile(const QString &fileName, bool replace);
+    void promptSavePlaylist();
     // One playlist row per cue track. `title` is shown instead of the filename.
     int addCueTracks(const struct CueSheet &sheet);
     CueSpan spanAt(int index) const;
@@ -95,6 +99,9 @@ public:
     int addPlaylistText(const QByteArray &data, const QUrl &base);
     void addFolderAsync(const QString &dirPath, bool autoPlay = false);
     void clearPlaylist();
+    void cancelFolderAutoplay() { ++autoplayGeneration; }
+    void queueTrack(int row);
+    int queuedTrack(bool consume = false);
     bool isSnapped() const { return isSnappedToMain && snapMode != 0; }
     void followMain();
     void checkSnap();
@@ -109,6 +116,7 @@ public:
     void loadSettings(QSettings &s);
 
     // Track navigation accessors
+    qint64 durationAt(int index) const { return trackDurations.value(index); }
     int trackCount() const { return tracks.size(); }
     QString trackAt(int index) const { return (index >= 0 && index < tracks.size()) ? tracks[index] : QString(); }
     int currentTrackIndex() const { return listWidget->currentRow(); }
@@ -116,10 +124,15 @@ public:
     // Selection (current row) and the track that is actually playing are
     // separate. A single click must not retarget Next or gapless.
     int playingTrackIndex() const {
-        if (playingIndex >= 0 && playingIndex < tracks.size() && tracks[playingIndex] == playingPath)
-            return playingIndex;
-        if (!playingPath.isEmpty())
-            return tracks.indexOf(playingPath);
+        if (playingPath.isEmpty()) return -1;
+        auto matches = [this](int row) {
+            if (trackAt(row) != playingPath) return false;
+            const auto span = spanAt(row);
+            return span.startMs == playingSpan.startMs && span.endMs == playingSpan.endMs;
+        };
+        if (matches(playingIndex)) return playingIndex;
+        for (int row = 0; row < tracks.size(); ++row)
+            if (matches(row)) return row;
         return -1;
     }
     void notePlayingTrack(const QString &file) {
@@ -129,6 +142,7 @@ public:
             playingIndex = selected;
         else
             playingIndex = tracks.indexOf(file);
+        playingSpan = spanAt(playingIndex);
     }
     QStringList allTracks() const { return tracks; }
     
@@ -155,6 +169,7 @@ public:
     
     // Appearance
     void applyPlaylistColors();
+    void setPlaylistSkin(const ModernSkinEngine *skin);
     void setPlaylistFont(const QString &family, int size) {
         playlistFontFamily = family;
         playlistFontSize = size;
@@ -175,6 +190,7 @@ public:
     
     // Window shade mode (compact single-line view)
     void toggleShadeMode() {
+        if (playlistSkin) return;
         shadeMode = !shadeMode;
         if (shadeMode) {
             savedHeight = height();
@@ -221,6 +237,12 @@ private:
     void updateTotalTimeDisplay();
     void updateListGeometry();
     void paintModernPlaylist(QPainter &p);
+    const ModernSkinEngine *playlistSkin = nullptr;
+    QSize classicSize, framedSize;
+    QVector<SkinControl> frameButtons;
+    QString hoveredAction;
+    QString frameActionAt(QPoint pos) const;
+    void leaveEvent(QEvent *event) override;
     void drawText(QPainter &painter, const QString &text, int x, int y);
     QPoint getTextCharPos(QChar ch);
     void showAddMenu(QPoint globalPos);
@@ -244,6 +266,7 @@ private:
     
     // Playlist operations
     void removeSelected();
+    void removeDuplicates();
     void cropSelected();
     void removeDeadFiles();
     void moveSelectedUp();
@@ -268,6 +291,9 @@ private:
     QList<QString> tracks;
     QList<qint64> trackDurations; // Store durations in milliseconds
     QVector<CueSpan> trackSpans;
+    quint64 scanGeneration = 0, autoplayGeneration = 0;
+    struct QueuedTrack { QString file; CueSpan span; int row; };
+    QList<QueuedTrack> playQueue;
     QString totalTimeStr; // Formatted string for display
     QPoint dragPosition;
     bool isDragging = false;
@@ -297,7 +323,13 @@ private:
     // Preferences-driven playlist behavior
     bool playlistRecycleBinEnabled = false;
     bool showTrackNumbersInPlaylist = true;
-    QVector<QPair<int, QString>> removedTracksStack; // capped in removeSelected()
+    struct RemovedTrack {
+        int index;
+        QString path;
+        qint64 duration;
+        CueSpan span;
+    };
+    QVector<RemovedTrack> removedTracksStack; // capped in removeSelected()
 
     // Async duration probe queue. One TagLib length read runs per event-loop
     // tick so adding/restoring many tracks does not freeze the UI. A serial
@@ -307,6 +339,7 @@ private:
     QString durationProbePath;
     QString playingPath;
     int playingIndex = -1;
+    CueSpan playingSpan;
     quint64 durationProbeSerial = 0;
     bool durationProbeActive = false;
     bool closing = false;

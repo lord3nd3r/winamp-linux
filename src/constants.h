@@ -142,7 +142,7 @@ static inline QString resolvePlaylistLocation(const QString &raw, const QUrl &ba
 // Every playable entry in an M3U/M3U8 or PLS body, in playlist order.
 // PLS: every FileN= value (not only the first). M3U: every non-comment line.
 // Relative paths are resolved against `base`.
-static inline QStringList playlistEntries(const QByteArray &data, const QUrl &base) {
+static inline QStringList playlistEntries(const QByteArray &data, const QUrl &base, QStringList *cueTags = nullptr) {
     const QStringList lines = QString::fromUtf8(data).split(QLatin1Char('\n'));
     bool pls = false;
     for (const QString &rawLine : lines) {
@@ -160,12 +160,18 @@ static inline QStringList playlistEntries(const QByteArray &data, const QUrl &ba
     struct Row {
         int order;
         QString location;
+        QString cue;
     };
+    QString cue;
     QVector<Row> rows;
     int lineNo = 0;
     for (const QString &rawLine : lines) {
         ++lineNo;
         const QString line = rawLine.trimmed();
+        if (!pls && line.startsWith("#WINAMP-CUE:")) {
+            cue = line.mid(12);
+            continue;
+        }
         if (line.isEmpty() || line.startsWith(QLatin1Char('#')) || line.startsWith(QLatin1Char('[')))
             continue;
         QString candidate = line;
@@ -182,15 +188,18 @@ static inline QStringList playlistEntries(const QByteArray &data, const QUrl &ba
         }
         const QString resolved = resolvePlaylistLocation(candidate, base);
         if (!resolved.isEmpty())
-            rows.append(Row{order, resolved});
+            rows.append(Row{order, resolved, cue});
+        cue.clear();
     }
     std::stable_sort(rows.begin(), rows.end(), [](const Row &a, const Row &b) {
         return a.order < b.order;
     });
     QStringList out;
     out.reserve(rows.size());
-    for (const Row &row : rows)
+    for (const Row &row : rows) {
         out.append(row.location);
+        if (cueTags) cueTags->append(row.cue);
+    }
     return out;
 }
 
@@ -625,7 +634,7 @@ static inline QString extractSkinArchive(const QString &archivePath) {
 
 // Detect whether a skin directory is a modern (XML) skin vs classic (BMP) skin
 static inline bool isModernSkinDir(const QString &path) {
-    return QFile::exists(path + "/skin.xml");
+    return !QDir(path).entryList(QStringList() << "skin.xml", QDir::Files).isEmpty();
 }
 
 static inline bool isSkinArchivePath(const QString &path) {

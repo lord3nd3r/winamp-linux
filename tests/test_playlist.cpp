@@ -9,6 +9,7 @@
 #include <cstring>
 #include <zlib.h>
 #include "../src/playlist.h"
+#include "../src/modern_skin.h"
 #include "../src/equalizer.h"
 #include "../src/cue_sheet.h"
 #include "../src/disc.h"
@@ -120,6 +121,11 @@ private slots:
     void testAddFolderAsync();
     void testPreferenceSettingsPersist();
     void testRecycleBinRestore();
+    void testCueEdits();
+    void testPlaylistTransactions();
+    void testStandaloneSkin();
+    void testClearDuringScan();
+    void testRestoreAfterProbe();
     void testDragReorder();
     void testEqualizerOffWithoutAudioTap();
     void testFolderScanDestructorWaits();
@@ -612,6 +618,164 @@ static QString makeTinyMp3(const QString &path) {
         f.write(frame);
     f.close();
     return path;
+}
+
+void TestPlaylist::testStandaloneSkin() {
+    QTemporaryDir dir;
+    QPixmap tile(16, 24);
+    tile.fill(Qt::red);
+    QVERIFY(tile.save(dir.filePath("tile.png")));
+    QFile xml(dir.filePath("skin.xml"));
+    QVERIFY(xml.open(QIODevice::WriteOnly));
+    xml.write("<WinampAbstractionLayer><elements>");
+    for (const auto *id : {"top.left", "top.tile", "top.right", "titlebar.middle",
+                           "left", "middle", "right", "bottom.left", "bottom.middle",
+                           "bottom.right", "button.close"}) {
+        xml.write(QByteArray("<bitmap file=\"tile.png\" id=\"window.normal.") + id + "\"/>");
+    }
+    xml.write(R"(<color id="wasabi.list.background" value="26,24,22"/></elements>
+        <container id="main"><layout id="normal" w="180" h="60">
+          <button action="PLAY" image="window.normal.top.left"/>
+        </layout></container>
+        <groupdef id="wasabi.frame.layout">
+          <button action="CLOSE" image="window.normal.button.close" x="-20" relatx="1"/>
+        </groupdef>
+        <container id="PLEdit" name="Playlist" default_w="430" default_h="242">
+          <layout id="normalpl" minimum_w="430" minimum_h="200">
+            <button action="PE_LIST" image="window.normal.left" x="-50" y="-30" relatx="1" relaty="1"/>
+          </layout>
+        </container></WinampAbstractionLayer>)");
+    xml.close();
+    ModernSkinEngine skin;
+    QVERIFY(skin.loadSkin(dir.path()));
+    QVERIFY(!skin.layout.hasPlaylist);
+    PlaylistWindow pl;
+    const QSize classic = pl.size();
+    pl.setPlaylistSkin(&skin);
+    pl.show();
+    QCOMPARE(pl.size(), QSize(430, 242));
+    QCOMPARE(pl.frameActionAt({382, 214}), QString("PE_LIST"));
+    QVERIFY(pl.listWidget->styleSheet().contains("#1a1816"));
+    pl.resize(530, 350);
+    QCOMPARE(pl.frameActionAt({482, 322}), QString("PE_LIST"));
+    QCOMPARE(pl.frameActionAt({512, 2}), QString("CLOSE"));
+    QTest::mouseClick(&pl, Qt::LeftButton, Qt::NoModifier, QPoint(512, 2));
+    QVERIFY(pl.isHidden());
+    pl.setPlaylistSkin(nullptr);
+    QCOMPARE(pl.size(), classic);
+    QCOMPARE(pl.listWidget->verticalScrollBarPolicy(), Qt::ScrollBarAlwaysOff);
+    pl.setPlaylistSkin(&skin);
+    QCOMPARE(pl.size(), QSize(530, 350));
+}
+
+void TestPlaylist::testPlaylistTransactions() {
+    QTemporaryDir dir;
+    const auto song = makeTinyMp3(dir.filePath("album.mp3"));
+    const auto path = dir.filePath("set.m3u8");
+    PlaylistWindow pl;
+    CueSheet sheet;
+    sheet.tracks = {{song, "A", {}, 0, 450}, {song, "B, café", {}, 450, -1}};
+    QCOMPARE(pl.addCueTracks(sheet), 2);
+    QVERIFY(!pl.loadPlaylistFile(path, true));
+    QFile bad(path);
+    QVERIFY(bad.open(QIODevice::WriteOnly));
+    bad.write("#EXTM3U\nmissing.wav\n");
+    bad.close();
+    QVERIFY(!pl.loadPlaylistFile(path, true));
+    QCOMPARE(pl.trackCount(), 2);
+    QVERIFY(!pl.savePlaylistFile(dir.path()));
+    QVERIFY(pl.savePlaylistFile(path));
+    QVERIFY(pl.loadPlaylistFile(path, true));
+    QCOMPARE(pl.trackCount(), 2);
+    QCOMPARE(pl.spanAt(0).endMs, qint64(450));
+    QCOMPARE(pl.spanAt(1).startMs, qint64(450));
+    QCOMPARE(pl.spanAt(1).title, QString("B, café"));
+    pl.queueTrack(1);
+    pl.queueTrack(0);
+    pl.reverseList();
+    QCOMPARE(pl.queuedTrack(true), 0);
+    QCOMPARE(pl.queuedTrack(true), 1);
+    QCOMPARE(pl.queuedTrack(), -1);
+    pl.clearPlaylist();
+    QVERIFY(pl.savePlaylistFile(path));
+    pl.addTrack(song);
+    QVERIFY(pl.loadPlaylistFile(path, true));
+    QCOMPARE(pl.trackCount(), 0);
+}
+
+void TestPlaylist::testClearDuringScan() {
+    QTemporaryDir dir;
+    QVERIFY(!makeTinyMp3(dir.filePath("one.mp3")).isEmpty());
+    PlaylistWindow pl;
+    pl.addFolderAsync(dir.path(), true);
+    pl.clearPlaylist();
+    QTRY_VERIFY(pl.folderScanThreads.isEmpty());
+    QCOMPARE(pl.trackCount(), 0);
+    pl.addFolderAsync(dir.path());
+    pl.addFolderAsync(dir.path());
+    QTRY_COMPARE(pl.trackCount(), 2);
+}
+
+void TestPlaylist::testCueEdits() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = makeTinyMp3(dir.filePath("album.mp3"));
+    QVERIFY(!path.isEmpty());
+    CueSheet sheet;
+    sheet.tracks = {{path, "First", {}, 0, 800},
+                    {path, "Copy", {}, 0, 800},
+                    {path, "Second", {}, 800, 1600},
+                    {path, "Final", {}, 1600, -1}};
+    PlaylistWindow pl;
+    pl.setRecycleBinEnabled(true);
+    QCOMPARE(pl.addCueTracks(sheet), 4);
+    pl.addTrack("https://example.com/song");
+    pl.addTrack("https://example.com/song");
+    pl.setCurrentTrackIndex(2);
+    pl.notePlayingTrack(path);
+    pl.removeDuplicates();
+    QCOMPARE(pl.trackCount(), 4);
+    QCOMPARE(pl.trackSpans.size(), pl.trackCount());
+    QCOMPARE(pl.trackDurations.size(), pl.trackCount());
+    QCOMPARE(pl.spanAt(0).title, QString("First"));
+    QCOMPARE(pl.spanAt(1).title, QString("Second"));
+    QCOMPARE(pl.spanAt(2).title, QString("Final"));
+    QCOMPARE(pl.playingTrackIndex(), 1);
+    QCOMPARE(pl.trackAt(3), QString("https://example.com/song"));
+    QVERIFY(pl.spanAt(3).title.isEmpty());
+    pl.listWidget->item(1)->setSelected(true);
+    pl.removeSelected();
+    QCOMPARE(pl.playingTrackIndex(), -1);
+    pl.restoreLastRemoved();
+    QCOMPARE(pl.playingTrackIndex(), 1);
+    QCOMPARE(pl.spanAt(1).title, QString("Second"));
+    QCOMPARE(pl.spanAt(1).startMs, qint64(800));
+    QCOMPARE(pl.spanAt(1).endMs, qint64(1600));
+    QCOMPARE(pl.durationAt(1), qint64(800));
+    QTRY_VERIFY(!pl.durationProbeActive);
+    QVERIFY(pl.durationAt(2) > 0);
+    QCOMPARE(pl.durationAt(1), qint64(800));
+}
+
+void TestPlaylist::testRestoreAfterProbe() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = makeTinyMp3(dir.filePath("song.mp3"));
+    PlaylistWindow pl;
+    pl.setRecycleBinEnabled(true);
+    pl.addTrack(path);
+    QVERIFY(pl.durationProbeActive);
+    pl.listWidget->item(0)->setSelected(true);
+    pl.removeSelected();
+    QTRY_VERIFY(!pl.durationProbeActive);
+    pl.restoreLastRemoved();
+    QTRY_VERIFY(pl.durationAt(0) > 0);
+    const auto measured = pl.durationAt(0);
+    pl.listWidget->item(0)->setSelected(true);
+    pl.removeSelected();
+    pl.restoreLastRemoved();
+    QCOMPARE(pl.durationAt(0), measured);
+    QVERIFY(!pl.durationProbeActive);
 }
 
 void TestPlaylist::testDurationProbeOneAtATime() {

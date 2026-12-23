@@ -194,7 +194,7 @@ XML-based modern skins are parsed in `modern_skin.h` with:
 - Maximum include depth **10**
 - Circular include detection via canonical paths  
 
-Modern skins remain a secondary path; classic is the supported primary experience.
+In **Preferences → Skins → Modern Skins**, double-click a folder or `.wal` file in `~/.winamp/skins/`. The player remembers the original path. It keeps the current skin if it cannot find a main layout with a visible Play bitmap. XML layouts are experimental. MAKI scripts are ignored, and separate windows use the classic skin.
 
 ---
 

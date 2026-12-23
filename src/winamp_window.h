@@ -14,6 +14,7 @@
 #include <QFileDialog>
 #include <QInputDialog>
 #include <QMouseEvent>
+#include <QWheelEvent>
 #include <QUrlQuery>
 #include <QApplication>
 #include <QNetworkAccessManager>
@@ -36,6 +37,7 @@
 #include "dialogs.h"
 #include "preferences.h"
 #include "modern_skin.h"
+#include "inline_avs.h"
 #include "playlist.h"
 #include "cue_sheet.h"
 #include "disc.h"
@@ -89,13 +91,7 @@ public:
         setAcceptDrops(true);  // Accept drag-drop on main window too
         
         // Initialize visualization state
-        memset(saBarHeight, 0, sizeof(saBarHeight));
-        memset(saBarFalloffAccum, 0, sizeof(saBarFalloffAccum));
-        memset(saPeakHeight, 0, sizeof(saPeakHeight));
-        memset(saPeakVel, 0, sizeof(saPeakVel));
-        memset(spectrumData, 0, sizeof(spectrumData));
-        memset(oscData, 0, sizeof(oscData));
-        memset(vuData, 0, sizeof(vuData));
+        resetMeters();
         
         // Initialize easter egg state
         memset(eggStr, 0, sizeof(eggStr));
@@ -138,6 +134,11 @@ public:
 #if defined(QT_DBUS_LIB) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
         new Mpris2RootAdaptor(this);
         mprisPlayer = new Mpris2PlayerAdaptor(player, audioOutput, this);
+        mprisPlayer->trackLength = [this] { return trackLengthMs(); };
+        mprisPlayer->trackPosition = [this] { return trackPositionMs(); };
+        mprisPlayer->seekTrack = [this](qint64 ms) { seekTrackMs(ms); };
+        mprisPlayer->playTrack = [this] { playOrResume(false); };
+        mprisPlayer->stopTrack = [this] { stopPlayback(); };
         QDBusConnection dbus = QDBusConnection::sessionBus();
         dbus.registerObject("/org/mpris/MediaPlayer2", this);
         dbus.registerService("org.mpris.MediaPlayer2.winamp");
@@ -182,7 +183,7 @@ public:
         player->setVideoOutput(videoWindow->getVideoWidget());
         connect(videoWindow, &VideoWindow::playPauseRequested, this, [this] { playOrResume(); });
         connect(videoWindow, &VideoWindow::stopRequested, this, [this] {
-            if (player) player->stop();
+            if (player) stopPlayback();
             update();
         });
         connect(videoWindow, &VideoWindow::previousRequested, this, [this] { playPrevious(); });
@@ -191,7 +192,7 @@ public:
             playingVideoFile = false;
             discChapterNav = false;
             if (player)
-                player->stop();
+                stopPlayback();
             update();
         });
         connect(videoWindow, &VideoWindow::videoOutputLost, this, [this] { reattachVideoOutput(); });
@@ -238,8 +239,8 @@ public:
             } else {
                 // Exiting fullscreen - restore visibility based on previous state
                 show();
-                if (eqBtnOn) eqWindow->show();
-                if (plBtnOn) playlistWindow->show();
+                if (eqBtnOn && !modernSkin.layout.hasEq) eqWindow->show();
+                if (plBtnOn && !modernSkin.layout.hasPlaylist) playlistWindow->show();
             }
         });
         
@@ -327,46 +328,25 @@ public:
             openCueSheet(file);
             return;
         }
-        const QString beside = matchingCueForAudio(file);
-        if (!beside.isEmpty()) {
-            openCueSheet(beside);
-            return;
-        }
-        const quint64 generation = ++playbackGeneration;
+        const QString beside = isPlaylistPath(file) ? QString() : matchingCueForAudio(file);
+        if (!beside.isEmpty() && openCueSheet(beside)) return;
         if (isPlaylistPath(file)) {
+            const quint64 generation = ++playbackGeneration;
+            cancelFade();
+            playlistWindow->cancelFolderAutoplay();
             resolveLocalPlaylistFile(file, 0, generation, std::make_shared<bool>(false));
             return;
         }
-        streamViaReplyActive = false;
-        streamDirectFallbackTried = false;
-        pendingStreamUrl = QUrl();
-        cleanupNetworkStream();
-        currentFile = file;
-        routeVideoWindow(file);
-        waSetSource(player, QUrl::fromLocalFile(file));
-        player->play();
-        // A drop or bookmark must not keep the previous track's preloaded
-        // successor. If this file is already in the playlist, follow that
-        // row; otherwise drop the idle player.
-        if (playlistWindow) {
-            const int idx = playlistWindow->allTracks().indexOf(file);
-            if (idx >= 0) {
-                playlistWindow->setCurrentTrackIndex(idx);
-                playlistWindow->notePlayingTrack(file);
-                preloadNextTrack();
-            } else if (nextPlayer) {
-                waSetSource(nextPlayer, QUrl());
-                playlistWindow->notePlayingTrack(QString());
-            }
-        } else if (nextPlayer) {
-            waSetSource(nextPlayer, QUrl());
-        }
+        const int row = playlistWindow->allTracks().indexOf(file);
+        if (row >= 0) playlistWindow->setCurrentTrackIndex(row);
+        playTrack(file);
     }
 
     void playUrl(const QString &url) {
         if (retiring || url.isEmpty())
             return;
         const quint64 generation = ++playbackGeneration;
+        resetTrackState();
         QUrl parsed = QUrl::fromUserInput(url.trimmed());
         if (parsed.isLocalFile()) {
             playFile(parsed.toLocalFile());
@@ -438,8 +418,15 @@ public slots:
         return activeCueEndMs >= 0 && position >= activeCueEndMs;
     }
     qint64 shownPosition() const {
-        if (seekDragPos >= 0)
-            return seekDragPos;
+        return seekDragPos >= 0 ? seekDragPos : trackPositionMs();
+    }
+    void seekTrackMs(qint64 position) {
+        const qint64 len = trackLengthMs();
+        if (!player || len <= 0) return;
+        cueAtEnd = false;
+        player->setPosition(activeCueStartMs + qBound(qint64(0), position, len));
+    }
+    qint64 trackPositionMs() const {
         if (!player)
             return 0;
         qint64 rel = player->position() - activeCueStartMs;
@@ -486,12 +473,39 @@ public slots:
         return QString();
     }
 
-    // Play button: resume/continue the current song, loading it first if nothing
-    // is queued yet (e.g. the last-played song restored from settings).
-    void playOrResume() {
-        if (currentFile.isEmpty()) openFile();
-        else if (waSource(player).isEmpty()) playTrack(currentFile);
-        else player->play();
+    void stopPlayback() {
+        cancelFade();
+        cancelCrossfade();
+        ++playbackGeneration;
+        if (playlistWindow) playlistWindow->cancelFolderAutoplay();
+        cueSeekPending = false;
+        player->stop();
+    }
+
+    void applyCueSeek() {
+        if (!cueSeekPending || !player->isSeekable() ||
+            player->mediaStatus() == QMediaPlayer::LoadingMedia) return;
+        cueSeekPending = false;
+        player->setPosition(activeCueStartMs);
+    }
+
+    // Restart a stopped CUE row at its own offset, but leave paused playback in place.
+    void playOrResume(bool promptIfEmpty = true) {
+        cancelFade();
+        if (playlistWindow) playlistWindow->cancelFolderAutoplay();
+        if (currentFile.isEmpty()) {
+            if (promptIfEmpty) openFile();
+            else if (playlistWindow && playlistWindow->trackCount()) playlistWindow->playCurrentTrack();
+        } else if (waSource(player).isEmpty()) playTrack(currentFile);
+        else {
+            if (cueAtEnd || player->playbackState() == QMediaPlayer::StoppedState) {
+                cueSeekPending = activeCueStartMs > 0 || cueAtEnd;
+                cueAtEnd = false;
+                applyCueSeek();
+            }
+            player->play();
+            applyCueSeek();
+        }
     }
 
     // Repeat button, R key, and the modern repeat control share one cycle:
@@ -537,6 +551,12 @@ public slots:
         if (retiring || !playlistWindow) return;
         int count = playlistWindow->trackCount();
         if (count == 0) return;
+        const int queued = playlistWindow->queuedTrack(true);
+        if (queued >= 0) {
+            playlistWindow->setCurrentTrackIndex(queued);
+            playTrack(playlistWindow->trackAt(queued));
+            return;
+        }
         int cur = playlistWindow->playingTrackIndex();
         if (cur < 0)
             cur = playlistWindow->currentTrackIndex();
@@ -594,7 +614,11 @@ public slots:
     // expose live data produced by processAudioBuffer() (the audio callback,
     // which runs regardless of window visibility) plus the current display
     // title, so the terminal UI can render without the GUI being shown.
-    const float *tuiSpectrum() const { return spectrumData; }   // 75 FFT bands, 0.0-1.0
+    // Distribute the same logarithmic bands as the GUI across the terminal.
+    float tuiSpectrum(int column, int width) const {
+        if (column < 0 || column >= width) return 0.f;
+        return spectrumData[column * spectrumBands / width];
+    }
     const float *tuiVuMeters() const { return vuData; }         // L/R RMS, 0.0-1.0
     QString tuiDisplayTitle() const {
         return metaTitle.isEmpty() ? QFileInfo(currentFile).completeBaseName() : metaTitle;
@@ -639,6 +663,10 @@ public slots:
     
     // Classic window size: 275x116 (275x14 shaded), scaled 2x in double-size mode.
     void applyWindowSize() {
+        if (isModernSkin) {
+            setFixedSize(modernSkin.layout.size);
+            return;
+        }
         int k = doubleSize ? 2 : 1;
         setFixedSize(275 * k, (shadeMode ? 14 : 116) * k);
     }
@@ -664,6 +692,10 @@ public slots:
     
     void onJumpToFile() {
         JumpToFileDialog dialog(playlistWindow->allTracks(), this);
+        connect(&dialog, &JumpToFileDialog::queueTrack, this, [this](int row) {
+            playlistWindow->queueTrack(row);
+            cancelCrossfade();
+        });
         if (dialog.exec() == QDialog::Accepted) {
             int idx = dialog.getSelectedIndex();
             if (idx >= 0 && idx < playlistWindow->trackCount()) {
@@ -693,30 +725,28 @@ public slots:
             return;
         }
 
-        // Check if this is a modern (XML-based) skin
-        if (isModernSkinDir(loadPath)) {
-            qWarning() << "Modern skin support is disabled because it can break the UI. Falling back to classic skin.";
-            isModernSkin = false;
-            g_isModernSkin = false;
-            g_modernSkin = nullptr;
-            QString fallbackSkin = QDir::homePath() + "/.winamp/skins/default";
-            WinampBitmaps::instance().loadAll(fallbackSkin);
-            g_plColors = parsePleditTxt(fallbackSkin);
-            QString appDir = QCoreApplication::applicationDirPath();
-            QStringList fallbacks = winampSkinAndResourcePaths(appDir);
-            for (const QString &fb : fallbacks) {
-                QDir d(fb);
-                if (d.exists())
-                    WinampBitmaps::instance().loadMissing(d.absolutePath());
+        if (isModernSkinDir(loadPath) || skinPath.endsWith(".wal", Qt::CaseInsensitive)) {
+            ModernSkinEngine candidate;
+            if (!candidate.loadSkin(loadPath)) {
+                qWarning() << "Unsupported modern skin:" << source;
+                if (isVisible())
+                    QMessageBox::warning(this, "Modern Skin", "No usable main layout with a Play button was found. Keeping the current skin.");
+                return;
             }
-
-            // Restore classic fixed size so the UI stays in a known-good layout.
-            applyWindowSize();
+            modernSkin = std::move(candidate);
+            inlineAvs.setEnabled(modernSkin.layout.hasAvs);
+            inlineFirst = 0;
+            inlinePlaying = -1;
+            isModernSkin = true;
+            playlistWindow->setPlaylistSkin(&modernSkin);
+            refreshModernLayout();
         } else {
-            // Classic skin
             isModernSkin = false;
-            g_isModernSkin = false;
-            g_modernSkin = nullptr;
+            inlineAvs.setEnabled(false);
+            playlistWindow->setPlaylistSkin(nullptr);
+            modernSkin = ModernSkinEngine();
+            clearMask();
+            syncStandalonePanels();
             WinampBitmaps::instance().loadAll(loadPath);
             g_plColors = parsePleditTxt(loadPath);
             
@@ -736,17 +766,9 @@ public slots:
         update();
         playlistWindow->applyPlaylistColors();
         playlistWindow->update();
-        if (g_isModernSkin) {
-            // Modern EQ: match main window width (354), height=18+89+6=113
-            eqWindow->setMinimumSize(0, 0);
-            eqWindow->setMaximumSize(QWIDGETSIZE_MAX, QWIDGETSIZE_MAX);
-            eqWindow->setFixedSize(354, 113);
-            // Match playlist width to main window
-            playlistWindow->setMinimumSize(275, 116);
-            playlistWindow->resize(354, playlistWindow->height());
-        } else {
-            eqWindow->setFixedSize(275, 116);
-        }
+        modernPressed = modernHovered = -1;
+        seekDragPos = -1;
+        reflowDockedWindows();
         eqWindow->update();
         if (videoWindow)
             videoWindow->update();
@@ -759,489 +781,27 @@ public slots:
     void setActiveSkinPath(const QString &path) { activeSkinPath = path; }
 
 public:
-    // ================================================================
-    // Modern Skin Rendering — player.main layout from Winamp Modern
-    // ================================================================
-    
-    // Modern button definitions: index → rect + bitmap IDs + action
-    // Button indices: 0=Prev, 1=Play, 2=Pause, 3=Stop, 4=Next,
-    // 5=Eject, 6=PL, 7=ML, 8=Mute, 9=Repeat, 10=Shuffle,
-    // 11=Minimize, 12=Close
-    static constexpr int MB_PREV = 0, MB_PLAY = 1, MB_PAUSE = 2, MB_STOP = 3, MB_NEXT = 4;
-    static constexpr int MB_EJECT = 5, MB_PL = 6, MB_ML = 7, MB_MUTE = 8;
-    static constexpr int MB_REPEAT = 9, MB_SHUFFLE = 10;
-    static constexpr int MB_MINIMIZE = 11, MB_CLOSE = 12;
-    static constexpr int MB_COUNT = 13;
-    static constexpr int MODERN_TH = 18; // titlebar height
-    
-    QRect modernButtonRect(int idx) const {
-        int W = width();
-        int py = MODERN_TH; // player.main y offset
-        
-        switch (idx) {
-            // Playback buttons (in player.main, group offset x=4, y=93)
-            case MB_PREV:  return QRect(4, py + 93, 30, 26);
-            case MB_PLAY:  return QRect(34, py + 93, 30, 29);
-            case MB_PAUSE: return QRect(64, py + 93, 30, 29);
-            case MB_STOP:  return QRect(94, py + 93, 30, 29);
-            case MB_NEXT:  return QRect(124, py + 93, 30, 26);
-            // Right-side buttons (relatx=1)
-            case MB_EJECT: return QRect(W - 86, py + 75, 19, 13);
-            case MB_PL:    return QRect(W - 60, py + 75, 22, 13);
-            case MB_ML:    return QRect(W - 34, py + 75, 22, 13);
-            case MB_MUTE:  return QRect(164, py + 104, 15, 15);
-            case MB_REPEAT:  return QRect(W - 40, py + 22, 20, 15);
-            case MB_SHUFFLE: return QRect(W - 40, py + 45, 20, 15);
-            // Titlebar buttons (no py offset)
-            case MB_MINIMIZE: return QRect(W - 41, 4, 11, 10);
-            case MB_CLOSE:    return QRect(W - 17, 4, 11, 10);
-            default: return QRect();
-        }
-    }
-    
-    int modernGetButtonAt(int x, int y) const {
-        for (int i = 0; i < MB_COUNT; i++) {
-            if (modernButtonRect(i).contains(x, y))
-                return i;
-        }
-        return -1;
-    }
-    
-    QRect modernSeekRect() const {
-        int W = width();
-        int py = MODERN_TH;
-        return QRect(6, py + 75, W - 106, 13);
-    }
-    
-    QRect modernVolumeRect() const {
-        int py = MODERN_TH;
-        return QRect(183, py + 110, 86, 13);
-    }
-    
-    void paintModern(QPainter &p) {
-        int W = width();
-        int H = height();
-        
-        // ---- Fill background with base texture ----
-        QPixmap baseTex = modernSkin.getBitmap("wasabi.frame.basetexture");
-        if (!baseTex.isNull()) {
-            for (int ty = 0; ty < H; ty += baseTex.height())
-                for (int tx = 0; tx < W; tx += baseTex.width())
-                    p.drawPixmap(tx, ty, baseTex);
-        } else {
-            p.fillRect(0, 0, W, H, QColor(43, 45, 61));
-        }
-        
-        // ---- Titlebar (18px) ----
-        QPixmap tbLeft = modernSkin.getBitmap("wasabi.frame.top.left");
-        QPixmap tbCenter = modernSkin.getBitmap("wasabi.frame.top");
-        QPixmap tbRight = modernSkin.getBitmap("wasabi.frame.top.right");
-        
-        if (!tbLeft.isNull()) p.drawPixmap(0, 0, tbLeft);
-        if (!tbCenter.isNull()) {
-            for (int tx = 10; tx < W - 10; tx += tbCenter.width()) {
-                int tw = qMin(tbCenter.width(), W - 10 - tx);
-                p.drawPixmap(tx, 0, tbCenter, 0, 0, tw, MODERN_TH);
-            }
-        }
-        if (!tbRight.isNull()) p.drawPixmap(W - 10, 0, tbRight);
-        
-        // Titlebar active/inactive text background
-        QPixmap tbTextLeft = modernSkin.getBitmap(isActiveWindow() ?
-            "wasabi.titlebar.left.active" : "wasabi.titlebar.left.inactive");
-        QPixmap tbTextCenter = modernSkin.getBitmap(isActiveWindow() ?
-            "wasabi.titlebar.center.active" : "wasabi.titlebar.center.inactive");
-        QPixmap tbTextRight = modernSkin.getBitmap(isActiveWindow() ?
-            "wasabi.titlebar.right.active" : "wasabi.titlebar.right.inactive");
-        
-        if (!tbTextLeft.isNull()) p.drawPixmap(10, 5, tbTextLeft);
-        if (!tbTextCenter.isNull()) {
-            for (int tx = 20; tx < W - 55; tx += tbTextCenter.width()) {
-                int tw = qMin(tbTextCenter.width(), W - 55 - tx);
-                p.drawPixmap(tx, 5, tbTextCenter, 0, 0, tw, tbTextCenter.height());
-            }
-        }
-        if (!tbTextRight.isNull()) p.drawPixmap(W - 55, 5, tbTextRight);
-        
-        // Title text "WINAMP"
-        p.setPen(QColor(200, 200, 220));
-        p.setFont(QFont("Arial", 7, QFont::Bold));
-        p.drawText(15, 14, "WINAMP");
-        
-        // Titlebar buttons
-        auto drawModernBtn = [&](int idx, const QString &normalId, const QString &hId, const QString &dId) {
-            QRect r = modernButtonRect(idx);
-            QString id = normalId;
-            if (modernPressed == idx) id = dId;
-            else if (modernHovered == idx) id = hId;
-            QPixmap px = modernSkin.getBitmap(id);
-            if (!px.isNull()) p.drawPixmap(r.x(), r.y(), px);
-        };
-        
-        // Button backgrounds behind titlebar buttons
-        QPixmap btnBgTitle = modernSkin.getBitmap("wasabi.button.bg.title");
-        if (!btnBgTitle.isNull()) {
-            p.drawPixmap(W - 42, 4, btnBgTitle);
-            p.drawPixmap(W - 30, 4, btnBgTitle);
-            p.drawPixmap(W - 18, 4, btnBgTitle);
-        }
-        
-        drawModernBtn(MB_MINIMIZE, "wasabi.button.minimize", "wasabi.button.minimize.hover", "wasabi.button.minimize.pressed");
-        drawModernBtn(MB_CLOSE, "wasabi.button.exit", "wasabi.button.exit.hover", "wasabi.button.exit.pressed");
-        
-        // ---- Player Main Area (y = MODERN_TH, h = 126) ----
-        int py = MODERN_TH;
-        
-        // Background layers: left (180px) + center (tiled) + right (90px, right-aligned)
-        QPixmap bgLeft = modernSkin.getBitmap("player.main.left");
-        QPixmap bgCenter = modernSkin.getBitmap("player.main.center");
-        QPixmap bgRight = modernSkin.getBitmap("player.main.right");
-        
-        if (!bgLeft.isNull()) p.drawPixmap(0, py, bgLeft);
-        if (!bgCenter.isNull()) {
-            int fillW = W - 180 - 90;
-            for (int tx = 180; tx < 180 + fillW; tx += bgCenter.width()) {
-                int tw = qMin(bgCenter.width(), 180 + fillW - tx);
-                p.drawPixmap(tx, py, bgCenter, 0, 0, tw, bgCenter.height());
-            }
-        }
-        if (!bgRight.isNull()) p.drawPixmap(W - 90, py, bgRight);
-        
-        // BG2 secondary layer (y=95 within player.main)
-        QPixmap bg2Left = modernSkin.getBitmap("player.main.bg2.left");
-        QPixmap bg2Center = modernSkin.getBitmap("player.main.bg2.center");
-        QPixmap bg2Right = modernSkin.getBitmap("player.main.bg2.right");
-        
-        if (!bg2Left.isNull()) p.drawPixmap(138, py + 95, bg2Left);
-        if (!bg2Center.isNull()) {
-            int bg2FillW = W - 288;
-            for (int tx = 198; tx < 198 + bg2FillW; tx += bg2Center.width()) {
-                int tw = qMin(bg2Center.width(), 198 + bg2FillW - tx);
-                p.drawPixmap(tx, py + 95, bg2Center, 0, 0, tw, bg2Center.height());
-            }
-        }
-        if (!bg2Right.isNull()) p.drawPixmap(W - 90, py + 95, bg2Right);
-        
-        // ---- Display area (x=5, y=3 within player.main) ----
-        int dx = 5, dy = py + 3;
-        int dw = W - 49; // display width (relatw=1, w=-49 in XML = parentW - 49 but parent is player.main which is full width minus the shuffle/repeat area)
-        
-        // Display background
-        QPixmap dBgLeft = modernSkin.getBitmap("player.display.bg.left");
-        QPixmap dBgCenter = modernSkin.getBitmap("player.display.bg.center");
-        QPixmap dBgRight = modernSkin.getBitmap("player.display.bg.right");
-        
-        if (!dBgLeft.isNull()) p.drawPixmap(dx, dy, dBgLeft);
-        if (!dBgCenter.isNull()) {
-            for (int tx = dx + 60; tx < dx + dw - 60; tx += dBgCenter.width()) {
-                int tw = qMin(dBgCenter.width(), dx + dw - 60 - tx);
-                p.drawPixmap(tx, dy, dBgCenter, 0, 0, tw, dBgCenter.height());
-            }
-        }
-        if (!dBgRight.isNull()) p.drawPixmap(dx + dw - 60, dy, dBgRight);
-        
-        // Display overlay (translucent effect)
-        QPixmap dLeft = modernSkin.getBitmap("player.display.left");
-        QPixmap dCenter = modernSkin.getBitmap("player.display.center");
-        QPixmap dRight = modernSkin.getBitmap("player.display.right");
-        
-        if (!dLeft.isNull()) { p.setOpacity(0.05); p.drawPixmap(dx, dy, dLeft); p.setOpacity(1.0); }
-        if (!dCenter.isNull()) {
-            p.setOpacity(0.05);
-            for (int tx = dx + 60; tx < dx + dw - 60; tx += dCenter.width()) {
-                int tw = qMin(dCenter.width(), dx + dw - 60 - tx);
-                p.drawPixmap(tx, dy, dCenter, 0, 0, tw, dCenter.height());
-            }
-            p.setOpacity(1.0);
-        }
-        if (!dRight.isNull()) { p.setOpacity(0.05); p.drawPixmap(dx + dw - 60, dy, dRight); p.setOpacity(1.0); }
-        
-        // Songticker background (y=44 within display, 19px tall)
-        QPixmap stBgLeft = modernSkin.getBitmap("player.display.songticker.bg.left");
-        QPixmap stBgCenter = modernSkin.getBitmap("player.display.songticker.bg.center");
-        QPixmap stBgRight = modernSkin.getBitmap("player.display.songticker.bg.right");
-        
-        if (!stBgLeft.isNull()) p.drawPixmap(dx, dy + 44, stBgLeft);
-        if (!stBgCenter.isNull()) {
-            for (int tx = dx + 60; tx < dx + dw - 60; tx += stBgCenter.width()) {
-                int tw = qMin(stBgCenter.width(), dx + dw - 60 - tx);
-                p.drawPixmap(tx, dy + 44, stBgCenter, 0, 0, tw, stBgCenter.height());
-            }
-        }
-        if (!stBgRight.isNull()) p.drawPixmap(dx + dw - 60, dy + 44, stBgRight);
-        
-        // Display left/right overlays (gradient edges)
-        QPixmap dLeftOverlay = modernSkin.getBitmap("player.display.left.overlay");
-        QPixmap dRightOverlay = modernSkin.getBitmap("player.display.right.overlay");
-        if (!dLeftOverlay.isNull()) p.drawPixmap(dx, dy, dLeftOverlay);
-        if (!dRightOverlay.isNull()) p.drawPixmap(dx + dw - 21, dy, dRightOverlay);
-        
-        // ---- Timer (x=20, y=16 within display) ----
-        qint64 displayMs;
-        if (showRemainingTime && trackLengthMs() > 0)
-            displayMs = trackLengthMs() - shownPosition();
-        else
-            displayMs = shownPosition();
-        
-        int totalSec = displayMs / 1000;
-        int mins = totalSec / 60;
-        int secs = totalSec % 60;
-        
-        // Format: "MM:SS" or "-MM:SS"
-        QString timeStr;
-        if (showRemainingTime && trackLengthMs() > 0)
-            timeStr = QString("-%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
-        else
-            timeStr = QString("%1:%2").arg(mins, 2, 10, QChar('0')).arg(secs, 2, 10, QChar('0'));
-        
-        modernSkin.drawBitmapText(p, "player.BIGNUM", timeStr, dx + 20, dy + 16, 78);
-        
-        // ---- Playback status (x=11, y=15 within display) ----
-        QString statusBmp;
-        if (player->playbackState() == QMediaPlayer::PlayingState)
-            statusBmp = "player.status.play";
-        else if (player->playbackState() == QMediaPlayer::PausedState)
-            statusBmp = "player.status.pause";
-        else
-            statusBmp = "player.status.stop";
-        QPixmap statusPx = modernSkin.getBitmap(statusBmp);
-        if (!statusPx.isNull()) p.drawPixmap(dx + 11, dy + 15, statusPx);
-        
-        // ---- Visualization (x = dw-94, y=12 within display) ----
-        QPixmap visBg = modernSkin.getBitmap("player.visualization.background");
-        if (!visBg.isNull()) p.drawPixmap(dx + dw - 94, dy + 12, visBg);
-        
-        // Draw simple spectrum analyzer visualization
-        if (visMode == 1) {
-            int vx = dx + dw - 88, vy = dy + 13;
-            p.setPen(Qt::NoPen);
-            for (int i = 0; i < 19 && i < 75; i++) {
-                int barH = (int)(spectrumData[i] * 25);
-                barH = qBound(0, barH, 25);
-                for (int j = 0; j < barH; j++) {
-                    int intensity = 255 - j * 8;
-                    p.fillRect(vx + i * 4, vy + 25 - j, 3, 1, QColor(intensity, intensity, 255));
-                }
-            }
-        } else if (visMode == 2) {
-            // Oscilloscope
-            int vx = dx + dw - 88, vy = dy + 25;
-            p.setPen(QColor(200, 200, 255));
-            for (int i = 0; i < 71; i++) {
-                int y1 = vy + (int)(oscData[i] * 12);
-                int y2 = vy + (int)(oscData[i + 1] * 12);
-                p.drawLine(vx + i, y1, vx + i + 1, y2);
-            }
-        }
-        
-        QPixmap visOverlay = modernSkin.getBitmap("player.visualization.overlay");
-        if (!visOverlay.isNull()) p.drawPixmap(dx + dw - 99, dy + 12, visOverlay);
-        
-        // ---- Songticker text (x=8, y=43 within display) ----
-        QString songTitle;
-        if (!metaTitle.isEmpty())
-            songTitle = metaTitle;
-        else if (!currentFile.isEmpty())
-            songTitle = QFileInfo(currentFile).completeBaseName();
-        
-        if (!songTitle.isEmpty()) {
-            // Scrolling text using songticker font
-            int stX = dx + 8, stY = dy + 43;
-            int stW = dw - 16;
-            p.setClipRect(stX, stY, stW, 22);
-            int textW = modernSkin.measureText("player.songticker.font", songTitle);
-            if (textW > stW) {
-                // Scroll
-                QString scrollStr = songTitle + "     " + songTitle;
-                int offset = scrollOffset % (textW + modernSkin.measureText("player.songticker.font", "     "));
-                modernSkin.drawBitmapText(p, "player.songticker.font", scrollStr, stX - offset, stY + 1);
-            } else {
-                // Center
-                modernSkin.drawBitmapText(p, "player.songticker.font", songTitle, stX + (stW - textW) / 2, stY + 1);
-            }
-            p.setClipping(false);
-        }
-        
-        // ---- Song info (x=96, y=17 within display) ----
-        QPixmap kbps = modernSkin.getBitmap("player.songinfo.kbps");
-        QPixmap khz = modernSkin.getBitmap("player.songinfo.khz");
-        if (!kbps.isNull()) p.drawPixmap(dx + 96 + 7, dy + 17, kbps);
-        if (!khz.isNull()) p.drawPixmap(dx + 96 + 56, dy + 17, khz);
-        
-        // Bitrate/frequency text
-        if (mediaBitrate > 0)
-            modernSkin.drawBitmapText(p, "player.songinfo.font", QString::number(mediaBitrate), dx + 96 + 27, dy + 17, 30);
-        if (mediaSampleRate > 0)
-            modernSkin.drawBitmapText(p, "player.songinfo.font", QString::number(mediaSampleRate), dx + 96 + 78, dy + 17, 30);
-        
-        // Mono/stereo indicator
-        QString chBmp = "player.songinfo.none";
-        if (mediaChannels >= 2) chBmp = "player.songinfo.stereo";
-        else if (mediaChannels == 1) chBmp = "player.songinfo.mono";
-        QPixmap chPx = modernSkin.getBitmap(chBmp);
-        if (!chPx.isNull()) p.drawPixmap(dx + 96 + 7, dy + 27, chPx);
-        
-        // EQ on indicator
-        QPixmap eqInd = modernSkin.getBitmap(eqBtnOn ? "player.songinfo.eq.on" : "player.songinfo.eq.off");
-        if (!eqInd.isNull()) p.drawPixmap(dx + 96 + 101, dy + 17, eqInd);
-        
-        // ---- Seek bar (x=6, y=75 within player.main) ----
-        QPixmap seekLeft = modernSkin.getBitmap("player.seekbar.left");
-        QPixmap seekCenter = modernSkin.getBitmap("player.seekbar.center");
-        QPixmap seekRight = modernSkin.getBitmap("player.seekbar.right");
-        
-        QRect seekRect = modernSeekRect();
-        if (!seekLeft.isNull()) p.drawPixmap(seekRect.x(), seekRect.y(), seekLeft);
-        if (!seekCenter.isNull()) {
-            for (int tx = seekRect.x() + 10; tx < seekRect.right() - 10; tx += seekCenter.width()) {
-                int tw = qMin(seekCenter.width(), seekRect.right() - 10 - tx);
-                p.drawPixmap(tx, seekRect.y(), seekCenter, 0, 0, tw, seekCenter.height());
-            }
-        }
-        if (!seekRight.isNull()) p.drawPixmap(seekRect.right() - 10, seekRect.y(), seekRight);
-        
-        // Seek thumb position
-        if (trackLengthMs() > 0) {
-            double seekFrac = (double)shownPosition() / trackLengthMs();
-            QPixmap seekThumb = modernSkin.getBitmap(modernDraggingSeek ? "player.button.seek.pressed" :
-                (modernSeekRect().contains(mapFromGlobal(QCursor::pos())) ? "player.button.seek.hover" : "player.button.seek"));
-            if (!seekThumb.isNull()) {
-                int thumbX = seekRect.x() + (int)((seekRect.width() - seekThumb.width()) * seekFrac);
-                p.drawPixmap(thumbX, seekRect.y(), seekThumb);
-            }
-        }
-        
-        // ---- Playback buttons ----
-        // Button backgrounds
-        auto drawBg = [&](const QString &id, int bx, int by) {
-            QPixmap px = modernSkin.getBitmap(id);
-            if (!px.isNull()) p.drawPixmap(bx, by + py, px);
-        };
-        drawBg("player.button.previous.bg", 4, 93);
-        drawBg("player.button.play.bg", 34, 93);
-        drawBg("player.button.pause.bg", 64, 93);
-        drawBg("player.button.stop.bg", 94, 93);
-        drawBg("player.button.next.bg", 124, 93);
-        
-        // Playback status overlay on buttons
-        QString btnStatusBmp;
-        if (player->playbackState() == QMediaPlayer::PlayingState)
-            btnStatusBmp = "player.button.status.play";
-        else if (player->playbackState() == QMediaPlayer::PausedState)
-            btnStatusBmp = "player.button.status.pause";
-        else
-            btnStatusBmp = "player.button.status.stop";
-        QPixmap btnStatusPx = modernSkin.getBitmap(btnStatusBmp);
-        if (!btnStatusPx.isNull()) p.drawPixmap(34, py + 93, btnStatusPx);
-        
-        // Button images with hover/pressed states
-        drawModernBtn(MB_PREV, "player.button.previous", "player.button.previous.hover", "player.button.previous.pressed");
-        drawModernBtn(MB_PLAY, "player.button.play", "player.button.play.hover", "player.button.play.pressed");
-        drawModernBtn(MB_PAUSE, "player.button.pause", "player.button.pause.hover", "player.button.pause.pressed");
-        drawModernBtn(MB_STOP, "player.button.stop", "player.button.stop.hover", "player.button.stop.pressed");
-        drawModernBtn(MB_NEXT, "player.button.next", "player.button.next.hover", "player.button.next.pressed");
-        
-        // ---- Volume area ----
-        QPixmap volBg = modernSkin.getBitmap("player.volume.bg");
-        if (!volBg.isNull()) p.drawPixmap(183, py + 100, volBg);
-        
-        // Volume bar fill
-        QPixmap volBar = modernSkin.getBitmap("player.volumebar");
-        if (!volBar.isNull()) {
-            int fillW = (int)(10.0 * volume / 255.0);
-            if (fillW > 0) p.drawPixmap(185, py + 115, volBar, 0, 0, fillW, volBar.height());
-        }
-        
-        // Volume slider thumb
-        QRect volRect = modernVolumeRect();
-        double volFrac = volume / 255.0;
-        QPixmap volThumb = modernSkin.getBitmap(modernDraggingVolume ? "player.button.volume.pressed" :
-            "player.button.volume");
-        if (!volThumb.isNull()) {
-            int thumbX = volRect.x() + (int)((volRect.width() - volThumb.width()) * volFrac);
-            p.drawPixmap(thumbX, volRect.y(), volThumb);
-        }
-        
-        // ---- Mute button ----
-        QPixmap muteBg = modernSkin.getBitmap("player.button.mute.bg");
-        if (!muteBg.isNull()) p.drawPixmap(160, py + 99, muteBg);
-        // (Mute toggle drawn with drawModernBtn)
-        bool isMuted = (waOutputVolume(player, audioOutput) < 0.01f && volume > 0);
-        QString muteId = isMuted ? "player.button.mute.on" : "player.button.mute.off";
-        if (modernPressed == MB_MUTE) muteId = isMuted ? "player.button.mute.on.pressed" : "player.button.mute.off.pressed";
-        QPixmap mutePx = modernSkin.getBitmap(muteId);
-        if (!mutePx.isNull()) p.drawPixmap(164, py + 104, mutePx);
-        
-        // ---- MLPL buttons area ----
-        QPixmap mlplBg = modernSkin.getBitmap("player.button.mlpl.bg");
-        if (!mlplBg.isNull()) p.drawPixmap(W - 94, py + 69, mlplBg);
-        
-        drawModernBtn(MB_EJECT, "player.button.eject", "player.button.eject.hover", "player.button.eject.pressed");
-        
-        // PL button (active state when playlist visible)
-        {
-            QString plId = plBtnOn ? "player.button.pl.active" : "player.button.pl";
-            if (modernPressed == MB_PL) plId = "player.button.pl.pressed";
-            else if (modernHovered == MB_PL) plId = "player.button.pl.hover";
-            QPixmap px = modernSkin.getBitmap(plId);
-            QRect r = modernButtonRect(MB_PL);
-            if (!px.isNull()) p.drawPixmap(r.x(), r.y(), px);
-        }
-        // ML button (active state when ML visible)
-        {
-            QString mlId = (mediaLibraryWindow && mediaLibraryWindow->isVisible()) ? "player.button.ml.active" : "player.button.ml";
-            if (modernPressed == MB_ML) mlId = "player.button.ml.pressed";
-            else if (modernHovered == MB_ML) mlId = "player.button.ml.hover";
-            QPixmap px = modernSkin.getBitmap(mlId);
-            QRect r = modernButtonRect(MB_ML);
-            if (!px.isNull()) p.drawPixmap(r.x(), r.y(), px);
-        }
-        
-        // ---- Shuffle/Repeat with LED indicators ----
-        QPixmap repBg = modernSkin.getBitmap("player.button.repeat.bg");
-        QPixmap shufBg = modernSkin.getBitmap("player.button.shuffle.bg");
-        if (!repBg.isNull()) p.drawPixmap(W - 44, py + 18, repBg);
-        if (!shufBg.isNull()) p.drawPixmap(W - 44, py + 41, shufBg);
-        
-        drawModernBtn(MB_REPEAT, "player.button.repeat", "player.button.repeat.hover", "player.button.repeat.pressed");
-        drawModernBtn(MB_SHUFFLE, "player.button.shuffle", "player.button.shuffle.hover", "player.button.shuffle.pressed");
-        
-        // LED indicators
-        QPixmap ledOn = modernSkin.getBitmap("player.led.on");
-        QPixmap ledOff = modernSkin.getBitmap("player.led.off");
-        if (!ledOn.isNull() && !ledOff.isNull()) {
-            p.drawPixmap(W - 19, py + 22, repeatOn ? ledOn : ledOff);
-            p.drawPixmap(W - 19, py + 45, shuffleOn ? ledOn : ledOff);
-        }
-        
-        // ---- Bolt icon (about button) ----
-        QPixmap boltBg = modernSkin.getBitmap("player.button.bolt.bg");
-        QPixmap bolt = modernSkin.getBitmap("player.button.bolt");
-        if (!boltBg.isNull()) p.drawPixmap(W - 31, py + 101, boltBg);
-        if (!bolt.isNull()) p.drawPixmap(W - 31, py + 101, bolt);
-        
-        // ---- Resizer ----
-        QPixmap resizer = modernSkin.getBitmap("player.resizer");
-        if (!resizer.isNull()) p.drawPixmap(W - 17, py + 108, resizer);
-    }
+    void refreshModernLayout();
+    void syncStandalonePanels();
+    void togglePanel(bool eq);
+    void paintInlinePlaylist(QPainter &p, QRect r);
+    void wheelEvent(QWheelEvent *event) override;
+    void paintModern(QPainter &p);
+    bool modernVisible(const SkinControl &c) const;
+    int modernHit(QPoint pos) const;
+    void modernSlide(const SkinControl &c, QPoint pos);
+    void modernAction(SkinControl c, QPoint pos);
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    void processAudioBuffer(const QAudioBuffer &buffer) {
+    void updateMeters(const QAudioBuffer &buffer, int channels, int sampleCount) {
         const QAudioFormat fmt = buffer.format();
-        int channels = fmt.channelCount();
-        int sampleCount = buffer.frameCount();
-        if (channels > 0)
-            sampleCount = qMin(sampleCount, buffer.sampleCount() / channels);
-        
-        // Update media info from audio format
-        mediaChannels = channels;
-        int sr = fmt.sampleRate();
-        if (sr > 0) mediaSampleRate = sr / 1000; // e.g. 44100 -> 44
+        if (inlineAvs.enabled() && modernSkin.layout.hasAvs && isVisible())
+            inlineAvs.feed(buffer);
 
         // ---- VISUALIZATION (always runs, regardless of EQ) ----
         auto extractData = [&](auto *data) {
             float scale = 1.0f;
-            if constexpr (std::is_same_v<std::remove_const_t<decltype(*data)>, qint16>)
+            if constexpr (std::is_same_v<std::decay_t<decltype(*data)>, qint16>)
                 scale = 1.0f / 32768.0f;
 
             for (int i = 0; i < 75 && i < sampleCount; i++)
@@ -1258,11 +818,11 @@ public:
 
             // Logarithmic bin mapping (octave-based, matching Winamp's original sa_tab[])
             // Maps 256 FFT bins into 19 display bars with log-frequency grouping
-            static const int sa_bins[20] = {
+            static const int sa_bins[spectrumBands + 1] = {
                 1, 2, 3, 4, 6, 8, 11, 15, 21, 29,
                 40, 54, 74, 101, 137, 187, 208, 230, 245, 256
             };
-            for (int i = 0; i < 19; i++) {
+            for (int i = 0; i < spectrumBands; i++) {
                 int startBin = sa_bins[i];
                 int endBin = sa_bins[i + 1];
                 float maxVal = 0;
@@ -1308,6 +868,27 @@ public:
             if (milkdropWindow && milkdropWindow->isVisible())
                 milkdropWindow->feedPCMFloat(buffer.constData<float>(), sampleCount, channels);
         }
+    }
+
+    void processAudioBuffer(const QAudioBuffer &buffer) {
+        const QAudioFormat fmt = buffer.format();
+        int channels = fmt.channelCount();
+        int sampleCount = buffer.frameCount();
+        if (channels > 0)
+            sampleCount = qMin(sampleCount, buffer.sampleCount() / channels);
+
+        if (sampleCount <= 0 || channels <= 0) {
+            if (eqDspActive && !fmt.isValid()) releaseDspOutput();
+            return;
+        }
+        // Update media info from audio format
+        mediaChannels = channels;
+        int sr = fmt.sampleRate();
+        if (sr > 0) mediaSampleRate = sr / 1000; // e.g. 44100 -> 44
+
+        // A queued buffer can arrive after Pause or Stop cleared the display.
+        if (player->playbackState() == QMediaPlayer::PlayingState)
+            updateMeters(buffer, channels, sampleCount);
 
         // ---- Output processing (EQ and/or balance) ----
         // QAudioOutput has no pan control. Whenever the equalizer is on, or
@@ -1315,7 +896,7 @@ public:
         // samples through QAudioSink. Centered balance with EQ off stays on
         // the direct device.
         const bool eqOn = eqWindow && eqWindow->isEnabled();
-        if (playbackDspNeeded(eqOn, balance)) {
+        if (playbackDspNeeded(eqOn, balance) && fmt.isValid() && fmt.bytesPerSample() > 0) {
             const int sampleRate = fmt.sampleRate();
 
             // Network streams can deliver buffers before the container format is
@@ -1325,9 +906,12 @@ public:
             if (sampleRate <= 0 || channels <= 0)
                 return;
 
-            if (sampleRate != eqSampleRate || channels != eqChannels) {
+            // Input stride can be wider than the mono/stereo output. Compare
+            // sink formats, or every surround buffer restarts the device.
+            const int outputChannels = qMin(channels, 2);
+            if (sampleRate != eqSampleRate || outputChannels != eqChannels) {
                 eqSampleRate = sampleRate;
-                eqChannels = qMin(channels, 2);
+                eqChannels = outputChannels;
                 eqFiltersReady = false;
 
                 if (audioSink) {
@@ -1344,12 +928,9 @@ public:
                 audioSinkDevice = audioSink->start();
             }
 
-            if (!audioSinkDevice)
+            if (!audioSinkDevice || audioSink->state() == QAudio::StoppedState) {
+                releaseDspOutput();
                 return;
-
-            if (!eqDspActive) {
-                waSetOutputVolume(player, audioOutput, 0.0f);
-                eqDspActive = true;
             }
 
             if (eqOn && !eqFiltersReady) {
@@ -1369,20 +950,20 @@ public:
                 ? eq_preamp_table[qBound(0, 63 - eqWindow->getPreampValue(), 63)]
                 : 1.0f;
 
-            if (fmt.sampleFormat() == QAudioFormat::Int16) {
-                const qint16 *src = buffer.constData<qint16>();
-                for (int i = 0; i < sampleCount; i++) {
-                    for (int ch = 0; ch < eqChannels; ch++)
-                        eqDspFloatBuf[i * eqChannels + ch] = (src[i * channels + ch] / 32768.0f) * preampGain;
-                }
-            } else if (fmt.sampleFormat() == QAudioFormat::Float) {
-                const float *src = buffer.constData<float>();
-                for (int i = 0; i < sampleCount; i++) {
-                    for (int ch = 0; ch < eqChannels; ch++)
-                        eqDspFloatBuf[i * eqChannels + ch] = src[i * channels + ch] * preampGain;
-                }
-            } else {
-                return;
+            // Integer PCM uses a power-of-two scale. UInt8 silence is 128.
+            auto convert = [&](const auto *src, float center, float scale) {
+                const float factor = preampGain * scale;
+                for (int i = 0; i < sampleCount; ++i)
+                    for (int ch = 0; ch < eqChannels; ++ch)
+                        eqDspFloatBuf[i * eqChannels + ch] =
+                            (float(src[i * channels + ch]) - center) * factor;
+            };
+            switch (fmt.sampleFormat()) {
+            case QAudioFormat::UInt8: convert(buffer.constData<quint8>(), 128.f, 1.f / 128); break;
+            case QAudioFormat::Int16: convert(buffer.constData<qint16>(), 0.f, 1.f / 32768); break;
+            case QAudioFormat::Int32: convert(buffer.constData<qint32>(), 0.f, 1.f / 2147483648.f); break;
+            case QAudioFormat::Float: convert(buffer.constData<float>(), 0.f, 1.f); break;
+            default: releaseDspOutput(); return;
             }
 
             if (eqOn) {
@@ -1409,44 +990,36 @@ public:
                 }
             }
 
-            if (audioSinkDevice) {
-                const char *out = reinterpret_cast<const char *>(eqDspOutBuf.constData());
-                const qint64 bytes = static_cast<qint64>(totalSamples) * static_cast<qint64>(sizeof(float));
-                auto sinkWrite = [&](const char *data, qint64 count) {
-                    return writeAcceptedBytes(data, count, [&](const char *ptr, qint64 len) {
-                        return audioSinkDevice->write(ptr, len);
-                    });
-                };
-                // QAudioSink::write can accept only part of the buffer. Keep
-                // calling until it accepts nothing, and hold the tail for the
-                // next callback. Cap the hold so a stalled device cannot grow
-                // latency without bound; the oldest samples are dropped.
-                if (!eqSinkPending.isEmpty()) {
-                    const qint64 flushed = sinkWrite(eqSinkPending.constData(), eqSinkPending.size());
-                    if (flushed > 0)
-                        eqSinkPending.remove(0, static_cast<int>(flushed));
-                }
-                const qint64 accepted = sinkWrite(out, bytes);
-                if (accepted < bytes)
-                    eqSinkPending.append(out + accepted, static_cast<int>(bytes - accepted));
-                constexpr int kMaxPending = 256 * 1024;
-                if (eqSinkPending.size() > kMaxPending)
-                    eqSinkPending.remove(0, eqSinkPending.size() - kMaxPending);
+            const auto *out = reinterpret_cast<const char *>(eqDspOutBuf.constData());
+            bool failed = false;
+            writeOrderedPcm(eqSinkPending, out, totalSamples * sizeof(float),
+                            [&](const char *ptr, qint64 len) {
+                const auto n = audioSinkDevice->write(ptr, len);
+                failed = n < 0;
+                return n;
+            });
+            if (failed || audioSink->state() == QAudio::StoppedState) {
+                releaseDspOutput();
+            } else if (!eqDspActive) {
+                waSetOutputVolume(player, audioOutput, 0.0f);
+                eqDspActive = true;
             }
         } else if (eqDspActive) {
-            waSetOutputVolume(player, audioOutput, volume / 255.0f);
-            eqDspActive = false;
-            eqFiltersReady = false;
-            if (audioSink) {
-                audioSink->stop();
-                delete audioSink;
-                audioSink = nullptr;
-                audioSinkDevice = nullptr;
-            }
-            eqSinkPending.clear();
-            eqSampleRate = 0;
-            eqChannels = 0;
+            releaseDspOutput();
         }
+    }
+
+    void releaseDspOutput() {
+        eqDspActive = eqFiltersReady = false;
+        waSetOutputVolume(player, audioOutput, volume / 255.0f * crossfadeOutGain);
+        if (audioSink) {
+            audioSink->stop();
+            delete audioSink;
+            audioSink = nullptr;
+            audioSinkDevice = nullptr;
+        }
+        eqSinkPending.clear();
+        eqSampleRate = eqChannels = 0;
     }
 #endif
 
@@ -1536,12 +1109,13 @@ public:
     // media entry begins playback. playTrack() bumps playbackGeneration; nested
     // fetches keep using the generation from after that bump.
     void enqueuePlaylistEntries(const QStringList &entries, int depth, quint64 generation,
-                                const std::shared_ptr<bool> &started) {
+                                const std::shared_ptr<bool> &started, const QStringList &tags = {}) {
         if (!playlistWindow || !started || !playbackCallbackCurrent(generation))
             return;
         QStringList nested;
         int firstAdded = -1;
-        for (const QString &entry : entries) {
+        for (int i = 0; i < entries.size(); ++i) {
+            const QString &entry = entries[i];
             if (!playbackCallbackCurrent(generation))
                 return;
             if (isPlaylistPath(entry)) {
@@ -1549,7 +1123,7 @@ public:
                 continue;
             }
             const int before = playlistWindow->trackCount();
-            playlistWindow->addTrack(entry);
+            playlistWindow->addTrack(entry, tags.value(i));
             if (firstAdded < 0 && playlistWindow->trackCount() > before)
                 firstAdded = before;
         }
@@ -1647,12 +1221,13 @@ public:
         if (!playbackCallbackCurrent(generation))
             return;
         const QUrl base = QUrl::fromLocalFile(QFileInfo(path).absolutePath() + QLatin1Char('/'));
-        const QStringList entries = playlistEntries(data, base);
+        QStringList tags;
+        const QStringList entries = playlistEntries(data, base, &tags);
         if (entries.isEmpty()) {
             qWarning() << "No playable entries found in playlist" << path;
             return;
         }
-        enqueuePlaylistEntries(entries, depth, generation, started);
+        enqueuePlaylistEntries(entries, depth, generation, started, tags);
     }
 
     void playHttpStream(const QUrl &url) {
@@ -1763,8 +1338,8 @@ protected:
                 }
             } else if (!(windowState() & Qt::WindowMinimized)) {
                 // Restoring: show only the windows that were visible before
-                if (wasPlaylistVisible && playlistWindow) playlistWindow->show();
-                if (wasEqVisible && eqWindow) eqWindow->show();
+                if (wasPlaylistVisible && playlistWindow && !modernSkin.layout.hasPlaylist) playlistWindow->show();
+                if (wasEqVisible && eqWindow && !modernSkin.layout.hasEq) eqWindow->show();
                 if (wasVideoVisible && videoWindow) videoWindow->show();
                 if (wasMilkdropVisible && milkdropWindow) milkdropWindow->show();
                 if (wasMediaLibVisible && mediaLibraryWindow) mediaLibraryWindow->show();
@@ -2031,7 +1606,9 @@ protected:
         }
 
         // Visualization area: (24,43) to (99,59) — 75x16
-        if (visMode == 1) drawSpectrumAnalyzer(p);
+        if (visMode != 0 && player->playbackState() != QMediaPlayer::PlayingState)
+            drawVisBackground(p, 24, 43, 75, 16);
+        else if (visMode == 1) drawSpectrumAnalyzer(p);
         else if (visMode == 2) drawOscilloscope(p);
         else if (visMode == 3) drawVUMeter(p);
         
@@ -2057,8 +1634,8 @@ protected:
         auto &bmp = WinampBitmaps::instance();
         if (player->playbackState() == QMediaPlayer::StoppedState) return;
 
-        if (visMode != 0) {
-            for (int i = 0; i < 19; i++) {                   // 19 bars, 1px wide + 1px gap
+        if (visMode != 0 && player->playbackState() == QMediaPlayer::PlayingState) {
+            for (int i = 0; i < spectrumBands; i++) {                   // 19 bars, 1px wide + 1px gap
                 int h = qBound(0, (int)(spectrumData[i] * 5.0f), 5);
                 if (h > 0) p.fillRect(79 + i * 2, 10 - h, 1, h, visColors[17 - h * 3]);
             }
@@ -2104,7 +1681,7 @@ protected:
         float barMul = kFalloffMul[qBound(0, saFalloffSpeed, 3)];
         float peakMul = kFalloffMul[qBound(0, saPeakFalloffSpeed, 3)];
         // 19 bars, each 3px wide, 1px gap
-        for (int i = 0; i < 19; i++) {
+        for (int i = 0; i < spectrumBands; i++) {
             float val = spectrumData[i]; // 0.0 - 1.0 (log-scaled)
             int target = (int)(val * 16.0f);
             if (target > 15) target = 15;
@@ -2194,6 +1771,11 @@ protected:
     }
 
     void keyPressEvent(QKeyEvent *event) override {
+        if (event->modifiers() == Qt::AltModifier &&
+            (event->key() == Qt::Key_G || event->key() == Qt::Key_E)) {
+            togglePanel(event->key() == Qt::Key_G);
+            return;
+        }
         // Easter egg detection (matches Windows eggstat/eggstr from main.cpp)
         if (event->text().length() == 1) {
             QChar ch = event->text().at(0).toUpper();
@@ -2226,13 +1808,13 @@ protected:
                 if (player->playbackState() == QMediaPlayer::PlayingState)
                     player->pause();
                 else if (!currentFile.isEmpty())
-                    player->play();
+                    playOrResume();
                 else
                     openFile();
                 break;
             case Qt::Key_V:
                 if (event->modifiers() == Qt::NoModifier) {
-                    player->stop();
+                    stopPlayback();
                 }
                 break;
             case Qt::Key_C:
@@ -2480,10 +2062,10 @@ protected:
         winMenu->setStyleSheet(menuStyle);
         QAction *eqTogAct = winMenu->addAction("Equalizer\tAlt+G");
         eqTogAct->setCheckable(true);
-        eqTogAct->setChecked(eqBtnOn);
+        eqTogAct->setChecked(modernSkin.layout.hasEq ? modernSkin.layout.leftOpen : eqBtnOn);
         QAction *plTogAct = winMenu->addAction("Playlist editor\tAlt+E");
         plTogAct->setCheckable(true);
-        plTogAct->setChecked(plBtnOn);
+        plTogAct->setChecked(modernSkin.layout.hasPlaylist ? modernSkin.layout.rightOpen : plBtnOn);
         QAction *vidTogAct = winMenu->addAction("Video window");
         vidTogAct->setCheckable(true);
         vidTogAct->setChecked(videoWindow && videoWindow->isVisible());
@@ -2561,28 +2143,8 @@ protected:
         else if (sel == repOffAct) { repeatOn = false; repeatTrack = false; update(); }
         else if (sel == repAllAct) { repeatOn = true; repeatTrack = false; update(); }
         else if (sel == repOneAct) { repeatOn = true; repeatTrack = true; update(); }
-        else if (sel == eqTogAct) {
-            eqBtnOn = sel->isChecked();
-            if (eqBtnOn) {
-                eqWindow->show();
-                if (eqWindow->isSnapped()) eqWindow->followMain();
-                else eqWindow->dockBelowMain();
-            } else {
-                eqWindow->hide();
-            }
-            update();
-        }
-        else if (sel == plTogAct) {
-            plBtnOn = sel->isChecked();
-            if (plBtnOn) {
-                playlistWindow->show();
-                if (playlistWindow->isSnapped()) playlistWindow->followMain();
-                else playlistWindow->dockRightOfMain();
-            } else {
-                playlistWindow->hide();
-            }
-            update();
-        }
+        else if (sel == eqTogAct) togglePanel(true);
+        else if (sel == plTogAct) togglePanel(false);
         else if (sel == vidTogAct) {
             if (sel->isChecked()) videoWindow->show(); else videoWindow->hide();
         }
@@ -2634,35 +2196,15 @@ protected:
                 return;
             }
             
-            // Check seek bar
-            QRect seekR = modernSeekRect();
-            if (seekR.contains(x, y) && trackLengthMs() > 0) {
-                modernDraggingSeek = true;
-                double frac = qBound(0.0, (double)(x - seekR.x()) / seekR.width(), 1.0);
-                seekDragPos = (qint64)(frac * trackLengthMs());
+            if (event->button() != Qt::LeftButton) return;
+            modernPressed = modernHit(QPoint(x, y));
+            if (modernPressed >= 0) {
+                const auto &c = modernSkin.layout.controls[modernPressed];
+                if (c.tag == "slider") modernSlide(c, QPoint(x, y));
                 update();
                 return;
             }
-            
-            // Check volume slider
-            QRect volR = modernVolumeRect();
-            if (volR.contains(x, y)) {
-                modernDraggingVolume = true;
-                double frac = qBound(0.0, (double)(x - volR.x()) / volR.width(), 1.0);
-                volume = (int)(frac * 255);
-                applyVolume();
-                update();
-                return;
-            }
-            
-            // Check buttons
-            int btn = modernGetButtonAt(x, y);
-            if (btn >= 0) {
-                modernPressed = btn;
-                update();
-                return;
-            }
-            
+
             // Drag window (titlebar or empty area)
             isDragging = !waSystemMove(this);
             dragPosition = waMouseGlobalPos(event) - frameGeometry().topLeft();
@@ -2866,21 +2408,9 @@ protected:
         
         // ---- Modern skin mouse move ----
         if (isModernSkin) {
-            // Seek drag
-            if (modernDraggingSeek && trackLengthMs() > 0) {
-                QRect seekR = modernSeekRect();
-                double frac = qBound(0.0, (double)(x - seekR.x()) / seekR.width(), 1.0);
-                seekDragPos = (qint64)(frac * trackLengthMs());
-                update();
-                return;
-            }
-            // Volume drag
-            if (modernDraggingVolume) {
-                QRect volR = modernVolumeRect();
-                double frac = qBound(0.0, (double)(x - volR.x()) / volR.width(), 1.0);
-                volume = (int)(frac * 255);
-                applyVolume();
-                update();
+            if (modernPressed >= 0) {
+                const auto &c = modernSkin.layout.controls[modernPressed];
+                if (c.tag == "slider") modernSlide(c, QPoint(x, y));
                 return;
             }
             // Window drag
@@ -2891,7 +2421,7 @@ protected:
             }
             // Hover tracking
             int oldHover = modernHovered;
-            modernHovered = modernGetButtonAt(x, y);
+            modernHovered = modernHit(QPoint(x, y));
             if (oldHover != modernHovered) update();
             return;
         }
@@ -2986,68 +2516,17 @@ protected:
                 if (videoWindow) videoWindow->checkSnap();
                 reflowDockedWindows();
             }
-            if (modernDraggingSeek || modernDraggingVolume) {
-                commitSeekDrag();
-                modernDraggingSeek = false;
-                modernDraggingVolume = false;
-                update();
-                return;
-            }
             if (modernPressed >= 0) {
-                int x = skinPos(event).x();
-                int y = skinPos(event).y();
-                int btn = modernGetButtonAt(x, y);
-                if (btn == modernPressed) {
-                    // Execute action based on button index
-                    switch (btn) {
-                        case MB_PREV:
-                            playPrevious();
-                            break;
-                        case MB_PLAY:
-                            playOrResume();
-                            break;
-                        case MB_PAUSE: player->pause(); break;
-                        case MB_STOP: player->stop(); break;
-                        case MB_NEXT: {
-                            playNext();
-                            break;
-                        }
-                        case MB_EJECT: openFile(); break;
-                        case MB_PL:
-                            plBtnOn = !plBtnOn;
-                            if (plBtnOn) playlistWindow->show();
-                            else playlistWindow->hide();
-                            break;
-                        case MB_ML:
-                            if (mediaLibraryWindow) {
-                                if (mediaLibraryWindow->isVisible()) mediaLibraryWindow->hide();
-                                else mediaLibraryWindow->show();
-                            }
-                            break;
-                        case MB_MUTE: {
-                            // Toggle mute
-                            if (waOutputVolume(player, audioOutput) > 0.01f) {
-                                savedMuteVolume = volume;
-                                waSetOutputVolume(player, audioOutput, 0.0f);
-                            } else {
-                                volume = savedMuteVolume;
-                                applyVolume();
-                            }
-                            break;
-                        }
-                        case MB_REPEAT:
-                            cycleRepeat();
-                            break;
-                        case MB_SHUFFLE:
-                            shuffleOn = !shuffleOn;
-                            break;
-                        case MB_MINIMIZE: showMinimized(); break;
-                        case MB_CLOSE: close(); break;
-                    }
-                }
+                const int index = modernPressed;
                 modernPressed = -1;
+                const auto &c = modernSkin.layout.controls[index];
+                if (c.tag == "slider") {
+                    modernSlide(c, skinPos(event));
+                    if (c.action == "SEEK") commitSeekDrag();
+                } else if (modernHit(skinPos(event)) == index) {
+                    modernAction(c, skinPos(event));
+                }
                 update();
-                return;
             }
             isDragging = false;
             return;
@@ -3068,7 +2547,7 @@ protected:
                         playOrResume();
                         break;
                     case 2: fadeThenExecute([this]() { player->pause(); }); break;  // Pause
-                    case 3: fadeThenExecute([this]() { player->stop(); }); break;   // Stop
+                    case 3: fadeThenExecute([this]() { stopPlayback(); }); break;   // Stop
                     case 4: {                                        // Next
                         playNext();
                         break;
@@ -3100,16 +2579,13 @@ protected:
         QString fileName = QFileDialog::getOpenFileName(this, "Open Audio File", "",
             kAudioFileFilter);
         if (!fileName.isEmpty()) {
-            if (isCuePath(fileName) || !matchingCueForAudio(fileName).isEmpty()) {
-                openCueSheet(isCuePath(fileName) ? fileName : matchingCueForAudio(fileName));
+            if (isCuePath(fileName) || !matchingCueForAudio(fileName).isEmpty() || isPlaylistPath(fileName)) {
+                playFile(fileName);
                 return;
             }
-            currentFile = fileName;
-            routeVideoWindow(fileName);
-            waSetSource(player, QUrl::fromLocalFile(fileName));
-            player->play();
             playlistWindow->addTrack(fileName);
-            RecentFilesManager::instance().addFile(fileName);
+            playlistWindow->setCurrentTrackIndex(playlistWindow->trackCount() - 1);
+            playTrack(fileName);
         }
     }
     
@@ -3155,19 +2631,27 @@ protected:
         }
     }
     
-    // Local path for file URLs, full URL for streams. toLocalFile() is empty
-    // for http(s), which used to blank currentFile after a gapless swap.
-    static QString locationFromMediaUrl(const QUrl &url) {
-        if (url.isLocalFile())
-            return url.toLocalFile();
-        if (url.isValid() && !url.scheme().isEmpty())
-            return url.toString();
-        return QString();
+    void resetMeters() {
+        memset(saBarHeight, 0, sizeof(saBarHeight));
+        memset(saBarFalloffAccum, 0, sizeof(saBarFalloffAccum));
+        memset(saPeakHeight, 0, sizeof(saPeakHeight));
+        memset(saPeakVel, 0, sizeof(saPeakVel));
+        memset(spectrumData, 0, sizeof(spectrumData));
+        memset(oscData, 0, sizeof(oscData));
+        memset(vuData, 0, sizeof(vuData));
     }
 
     void watchPlayer(QMediaPlayer *p) {
         if (!p)
             return;
+        connect(p, &QMediaPlayer::playbackStateChanged, this, [this, p]() {
+            // The idle gapless player can stop while the active one is playing.
+            if (p != player || p->playbackState() == QMediaPlayer::PlayingState) return;
+            if (crossfadeActive && p->playbackState() == QMediaPlayer::PausedState && nextPlayer)
+                nextPlayer->pause();
+            resetMeters();
+            update();
+        });
         connect(p, &QMediaPlayer::positionChanged, this, [this, p](qint64) {
             if (p == player)
                 update();
@@ -3176,13 +2660,13 @@ protected:
             if (p == player)
                 applyVideoAvailability(hasVideo);
         });
+        connect(p, &QMediaPlayer::seekableChanged, this, [this, p](bool) {
+            if (p == player) applyCueSeek();
+        });
         connect(p, &QMediaPlayer::mediaStatusChanged, this, [this, p](QMediaPlayer::MediaStatus status) {
-            if (cueSeekPending && p == player && activeCueStartMs > 0 &&
-                (status == QMediaPlayer::LoadedMedia || status == QMediaPlayer::BufferedMedia ||
-                 status == QMediaPlayer::BufferingMedia)) {
-                player->setPosition(activeCueStartMs);
-                cueSeekPending = false;
-            }
+            if (p == player && (status == QMediaPlayer::LoadedMedia ||
+                status == QMediaPlayer::BufferedMedia || status == QMediaPlayer::BufferingMedia))
+                applyCueSeek();
             handleActiveMediaStatus(p, status);
         });
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
@@ -3321,59 +2805,45 @@ protected:
 
         if (stopAfterCurrent) {
             stopAfterCurrent = false;
-            player->stop();
+            stopPlayback();
             update();
             return;
         }
 
         if (repeatOn && repeatTrack) {
+            cancelCrossfade();
             cueAtEnd = false;
             player->setPosition(activeCueStartMs);
             player->play();
             return;
         }
 
-        if (nextPlayer && waSource(nextPlayer).isValid() && !shuffleOn) {
+        // An edit can land between preloading and this end-of-track event.
+        // Never promote a player based on the presence of a URL alone.
+        const int nextIdx = successorIndex();
+        if (preloadMatches(nextIdx)) {
             // The next player may already be running for a crossfade. Drop the
             // fade flag without pausing it, then let the normal gapless swap
             // take the PCM tap. The buffer output itself is not destroyed.
             crossfadeActive = false;
             crossfadeOutGain = 1.f;
+            cancelFade();
+            ++playbackGeneration;
             std::swap(player, nextPlayer);
             std::swap(audioOutput, nextAudioOutput);
-            attachActivePlayerOutputs();
-            player->play();
 
-            const QString loc = locationFromMediaUrl(waSource(player));
-            int nextIdx = -1;
-            if (playlistWindow) {
-                int curIdx = playlistWindow->playingTrackIndex();
-                if (curIdx < 0)
-                    curIdx = playlistWindow->currentTrackIndex();
-                const int count = playlistWindow->trackCount();
-                if (curIdx + 1 < count)
-                    nextIdx = curIdx + 1;
-                else if (repeatOn && count > 0)
-                    nextIdx = 0;
-                if (nextIdx >= 0)
-                    playlistWindow->setCurrentTrackIndex(nextIdx);
-            }
-            if (nextIdx >= 0 && playlistWindow) {
-                const QString fromList = playlistWindow->trackAt(nextIdx);
-                currentFile = !fromList.isEmpty() ? fromList : loc;
-                playlistWindow->notePlayingTrack(currentFile);
-                const CueSpan span = playlistWindow->spanAt(nextIdx);
-                activeCueStartMs = span.startMs;
-                activeCueEndMs = span.endMs;
-                cueAtEnd = false;
-                cueSeekPending = span.startMs > 0;
-                if (cueSeekPending && player->mediaStatus() != QMediaPlayer::LoadingMedia)
-                    player->setPosition(span.startMs);
-                if (!span.title.isEmpty())
-                    metaTitle = span.title;
-            } else if (!loc.isEmpty()) {
-                currentFile = loc;
-            }
+            playlistWindow->setCurrentTrackIndex(nextIdx);
+            currentFile = playlistWindow->trackAt(nextIdx);
+            playlistWindow->notePlayingTrack(currentFile);
+            const CueSpan span = playlistWindow->spanAt(nextIdx);
+            activeCueStartMs = span.startMs;
+            activeCueEndMs = span.endMs;
+            cueAtEnd = false;
+            cueSeekPending = span.startMs > 0;
+            attachActivePlayerOutputs();
+            applyCueSeek();
+            player->play();
+            metaTitle = span.title;
             routeVideoWindow(currentFile);
 
             if (!currentFile.isEmpty())
@@ -3392,63 +2862,73 @@ protected:
             return;
         }
 
+        cancelCrossfade();
+        if (nextPlayer && !waSource(nextPlayer).isEmpty())
+            waSetSource(nextPlayer, QUrl());
         playNext();
     }
 
-    // Preload the next track for smoother transitions (gapless playback).
-    // Always clears nextPlayer when there is nothing to preload. After a swap
-    // the idle player still holds the track that just finished; leaving that
-    // source in place makes the following end-of-track replay it.
-    void preloadNextTrack() {
-        if (retiring)
-            return;
-        auto clearNext = [this]() {
-            if (nextPlayer)
-                waSetSource(nextPlayer, QUrl());
-        };
-        if (!playlistWindow || !nextPlayer) {
-            clearNext();
-            return;
-        }
+    int successorIndex() const {
+        if (!playlistWindow || shuffleOn || (repeatOn && repeatTrack) ||
+            playlistWindow->queuedTrack() >= 0) return -1;
         const int count = playlistWindow->trackCount();
-        if (count == 0 || shuffleOn || (repeatOn && repeatTrack)) {
-            clearNext();
-            return;
-        }
-        int nextIdx = playlistWindow->playingTrackIndex();
-        if (nextIdx < 0)
-            nextIdx = playlistWindow->currentTrackIndex();
-        nextIdx += 1;
-        if (nextIdx >= count) {
-            if (repeatOn)
-                nextIdx = 0;
-            else {
-                clearNext();
-                return;
-            }
-        }
-        const QString nextFile = playlistWindow->trackAt(nextIdx);
-        const int playingIdx = playlistWindow->playingTrackIndex();
-        if (isDiscLocation(nextFile) || (playingIdx >= 0 && isDiscLocation(playlistWindow->trackAt(playingIdx)))) {
-            clearNext();
-            return;
-        }
-        if (QFile::exists(nextFile))
-            waSetSource(nextPlayer, QUrl::fromLocalFile(nextFile));
-        else if (isRemoteMediaLocation(nextFile))
-            waSetSource(nextPlayer, QUrl::fromUserInput(nextFile));
-        else
-            clearNext();
+        if (!count) return -1;
+        int current = playlistWindow->playingTrackIndex();
+        if (current < 0) current = playlistWindow->currentTrackIndex();
+        if (current + 1 < count) return current + 1;
+        return repeatOn ? 0 : -1;
     }
-    
+
+    QUrl successorSource(int index) const {
+        if (index < 0 || !playlistWindow) return {};
+        const QString file = playlistWindow->trackAt(index);
+        const int current = playlistWindow->playingTrackIndex();
+        if (file.isEmpty() || isDiscLocation(file) ||
+            (current >= 0 && isDiscLocation(playlistWindow->trackAt(current)))) return {};
+        if (isRemoteMediaLocation(file)) return QUrl::fromUserInput(file);
+        return QFile::exists(file) ? QUrl::fromLocalFile(file) : QUrl();
+    }
+
+    bool preloadMatches(int index) const {
+        if (!nextPlayer || index < 0) return false;
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        if (waSourceGate().requests.value(nextPlayer).pending) return false;
+#endif
+        const QUrl source = waSource(nextPlayer);
+        return source.isValid() && source == successorSource(index);
+    }
+
+    // Always clear the idle player when there is no successor. After a swap
+    // it still contains the track that just finished.
+    void preloadNextTrack() {
+        if (retiring || !nextPlayer) return;
+        waSetSource(nextPlayer, successorSource(successorIndex()));
+    }
+
 public:
     void playAudioCd() { startDisc(DiscKind::AudioCd); }
     void playDvd() { startDisc(DiscKind::Dvd); }
     void playBluRay() { startDisc(DiscKind::BluRay); }
 
-    void playTrack(const QString &fileName) {
+    void resetTrackState() {
+        cancelFade();
         cancelCrossfade();
+        if (playlistWindow) playlistWindow->cancelFolderAutoplay();
+        activeCueStartMs = 0;
+        activeCueEndMs = -1;
+        cueAtEnd = cueSeekPending = false;
+        seekDragPos = -1;
+    }
+
+    void playTrack(QString fileName) {
         if (retiring || fileName.isEmpty()) return;
+        if (!isDiscLocation(fileName) && !isRemoteMediaLocation(fileName) && !QFile::exists(fileName))
+            return;
+        if ((isPlaylistPath(fileName) || isCuePath(fileName)) && !isRemoteMediaLocation(fileName)) {
+            playFile(fileName);
+            return;
+        }
+        resetTrackState();
         // Drop in-flight DNS from the previous track before starting this one.
         // playUrl / playFile bump the generation again for their own callbacks.
         ++playbackGeneration;
@@ -3466,6 +2946,9 @@ public:
             return;
         }
         if (QFile::exists(fileName)) {
+            streamViaReplyActive = streamDirectFallbackTried = false;
+            pendingStreamUrl = QUrl();
+            cleanupNetworkStream();
             if (playlistWindow)
                 playlistWindow->notePlayingTrack(fileName);
             currentFile = fileName;
@@ -3507,14 +2990,19 @@ public:
                         metaTitle = span.title;
                 }
             }
-            activeCueStartMs = cueStart;
-            activeCueEndMs = cueEnd;
-            cueSeekPending = cueStart > 0;
-            cueAtEnd = false;
-            waSetSource(player, QUrl::fromLocalFile(fileName));
-            player->play();
-            if (cueSeekPending && player->mediaStatus() != QMediaPlayer::LoadingMedia)
-                player->setPosition(cueStart);
+            // A source switch can drain the previous load in a nested event
+            // loop. Arm this row only once its own request has been applied.
+            const auto generation = playbackGeneration;
+            waSetSource(player, QUrl::fromLocalFile(fileName), [this, generation, cueStart, cueEnd]() {
+                if (retiring || generation != playbackGeneration) return;
+                activeCueStartMs = cueStart;
+                activeCueEndMs = cueEnd;
+                cueSeekPending = cueStart > 0;
+                applyCueSeek();
+                player->play();
+                applyCueSeek();
+            });
+            if (generation != playbackGeneration) return;
             RecentFilesManager::instance().addFile(fileName);
             updateTrayTooltip();
             update();
@@ -3526,7 +3014,10 @@ public:
             }
             
             // Preload next track for gapless playback
-            preloadNextTrack();
+            if (playlistWindow && playlistWindow->playingTrackIndex() >= 0)
+                preloadNextTrack();
+            else if (nextPlayer)
+                waSetSource(nextPlayer, QUrl());
         }
     }
 
@@ -3567,8 +3058,7 @@ public:
             return;
         crossfadeActive = false;
         crossfadeOutGain = 1.f;
-        if (nextPlayer && nextPlayer->playbackState() == QMediaPlayer::PlayingState)
-            nextPlayer->pause();
+        if (nextPlayer) nextPlayer->stop();
         applyVolume();
     }
 
@@ -3580,7 +3070,12 @@ public:
         const qint64 pos = qMax(qint64(0), player->position() - activeCueStartMs);
         if (!crossfadeWouldStart(pos, dur) && !crossfadeActive)
             return;
+        if (crossfadeActive && player->playbackState() == QMediaPlayer::PausedState) {
+            if (nextPlayer) nextPlayer->pause();
+            return;
+        }
         if (!crossfadeOn || crossfadeSeconds <= 0 || dur <= 0 ||
+            player->playbackState() != QMediaPlayer::PlayingState || stopAfterCurrent ||
             shuffleOn || (repeatOn && repeatTrack) ||
             !nextPlayer || !waSource(nextPlayer).isValid()) {
             if (crossfadeActive)
@@ -3592,15 +3087,15 @@ public:
                 cancelCrossfade();
             return;
         }
-        if (playlistWindow) {
-            const int cur = playlistWindow->playingTrackIndex();
-            const int upcoming = cur + 1;
-            if (upcoming >= 0 && upcoming < playlistWindow->trackCount() &&
-                playlistWindow->spanAt(upcoming).startMs > 0) {
-                if (crossfadeActive)
-                    cancelCrossfade();
-                return;
-            }
+        const int upcoming = successorIndex();
+        if (!preloadMatches(upcoming)) {
+            cancelCrossfade();
+            preloadNextTrack();
+            return;
+        }
+        if (playlistWindow->spanAt(upcoming).startMs > 0) {
+            cancelCrossfade();
+            return;
         }
         const qint64 windowMs = qint64(crossfadeSeconds) * 1000;
         const qint64 remain = dur - pos;
@@ -3612,8 +3107,9 @@ public:
         if (!crossfadeActive) {
             crossfadeActive = true;
             waSetOutputVolume(nextPlayer, nextAudioOutput, 0.f);
-            nextPlayer->play();
         }
+        if (nextPlayer->playbackState() != QMediaPlayer::PlayingState)
+            nextPlayer->play();
         const float t = qBound(0.f, 1.f - float(remain) / float(windowMs), 1.f);
         crossfadeOutGain = 1.f - t;
         const float full = volume / 255.f;
@@ -3627,7 +3123,18 @@ public:
     // (safe: by then the player is already paused/stopped, so nothing audible happens).
     // Scoped to the primary mouse-click transport buttons only (see mouseReleaseEvent) - not
     // wired into tray/MPRIS/remote-control paths, to keep the change to playback logic minimal.
+    QTimer *pendingFade = nullptr;
+    void cancelFade() {
+        if (!pendingFade) return;
+        pendingFade->stop();
+        pendingFade->deleteLater();
+        pendingFade = nullptr;
+        applyVolume();
+    }
+
     void fadeThenExecute(std::function<void()> action) {
+        cancelFade();
+        if (playlistWindow) playlistWindow->cancelFolderAutoplay();
         if (!fadeOnStopPause || !audioOutput || waOutputVolume(player, audioOutput) <= 0.001f) {
             action();
             return;
@@ -3635,7 +3142,7 @@ public:
         const int steps = 8;
         const float startVol = waOutputVolume(player, audioOutput);
         auto step = std::make_shared<int>(0);
-        QTimer *fadeTimer = new QTimer(this);
+        QTimer *fadeTimer = pendingFade = new QTimer(this);
         connect(fadeTimer, &QTimer::timeout, this, [this, fadeTimer, action, startVol, steps, step]() {
             (*step)++;
             float v = startVol * (1.0f - float(*step) / steps);
@@ -3643,6 +3150,7 @@ public:
             if (*step >= steps) {
                 fadeTimer->stop();
                 fadeTimer->deleteLater();
+                pendingFade = nullptr;
                 action();
                 applyVolume();
             }
@@ -3667,11 +3175,15 @@ public:
             cueAtEnd = true;
             const int idx = playlistWindow ? playlistWindow->playingTrackIndex() : -1;
             const int count = playlistWindow ? playlistWindow->trackCount() : 0;
-            if (repeatOn && repeatTrack) {
+            if (stopAfterCurrent) {
+                stopAfterCurrent = false;
+                stopPlayback();
+            } else if (repeatOn && repeatTrack) {
                 cueAtEnd = false;
                 player->setPosition(activeCueStartMs);
                 player->play();
-            } else if (count > 0 && idx >= 0 && (idx + 1 < count || repeatOn))
+            } else if (count > 0 && (playlistWindow->queuedTrack() >= 0 ||
+                       (idx >= 0 && (idx + 1 < count || repeatOn))))
                 playNext();
             else
                 player->pause();
@@ -3735,6 +3247,12 @@ public:
         s.setValue("showRemainingTime", showRemainingTime);
         if (!currentFile.isEmpty()) {
             s.setValue("lastFile", currentFile);
+            int row = playlistWindow->playingTrackIndex();
+            if (row < 0 && playlistWindow->trackAt(playlistWindow->currentTrackIndex()) == currentFile)
+                row = playlistWindow->currentTrackIndex();
+            s.setValue("lastRow", row);
+            s.setValue("lastStart", playlistWindow->spanAt(row).startMs);
+            s.setValue("lastEnd", playlistWindow->spanAt(row).endMs);
         }
         s.endGroup();
         
@@ -3778,7 +3296,10 @@ public:
         if (!QFile::exists(path)) return;
         
         QSettings s(path, QSettings::IniFormat);
-        
+        readSettings(s);
+    }
+
+    void readSettings(QSettings &s) {
         s.beginGroup("MainWindow");
         if (s.contains("x")) {
             QPoint p(s.value("x").toInt(), s.value("y").toInt());
@@ -3797,6 +3318,9 @@ public:
         plBtnOn = s.value("plVisible", true).toBool();  // Show playlist by default for testing
         visMode = s.value("visMode", 1).toInt();
         showRemainingTime = s.value("showRemainingTime", false).toBool();
+        int restoredRow = s.value("lastRow", -1).toInt();
+        const auto restoredStart = s.value("lastStart", 0).toLongLong();
+        const auto restoredEnd = s.value("lastEnd", -1).toLongLong();
         QString lastFile = s.value("lastFile").toString();
         if (!lastFile.isEmpty() && QFile::exists(lastFile)) {
             currentFile = lastFile;
@@ -3811,10 +3335,8 @@ public:
         applyWindowSize();
         stopAfterCurrent = s.value("stopAfterCurrent", false).toBool();
         showSongNotifications = s.value("showSongNotifications", true).toBool();
-        if (alwaysOnTop) {
+        if (alwaysOnTop)
             waSetStayOnTop(this, true);
-            show();
-        }
         s.endGroup();
 
         s.beginGroup("Preferences");
@@ -3848,10 +3370,21 @@ public:
             hotkeys->apply();
         }
         // Select the last-played song so Play/Next continue from it.
-        playlistWindow->setCurrentTrackIndex(playlistWindow->allTracks().indexOf(currentFile));
+        auto matches = [&](int row) {
+            const auto span = playlistWindow->spanAt(row);
+            return row >= 0 && playlistWindow->trackAt(row) == currentFile &&
+                   span.startMs == restoredStart && span.endMs == restoredEnd;
+        };
+        if (!matches(restoredRow)) {
+            restoredRow = playlistWindow->allTracks().indexOf(currentFile);
+            for (int i = 0; i < playlistWindow->trackCount(); ++i) {
+                if (matches(i)) { restoredRow = i; break; }
+            }
+        }
+        playlistWindow->setCurrentTrackIndex(restoredRow);
 
         if (continuePlaybackOnStartup && !currentFile.isEmpty() && QFile::exists(currentFile)) {
-            playFile(currentFile);
+            playTrack(currentFile);
         }
         
         // Classic layout: force-dock EQ under main, playlist to the right, and
@@ -3859,11 +3392,15 @@ public:
         eqWindow->dockBelowMain();
         playlistWindow->dockRightOfMain();
         
-        // Show/hide child windows based on saved state
-        if (eqBtnOn) eqWindow->show();
-        if (plBtnOn) playlistWindow->show();
-        
         update();
+    }
+
+    // Restore visibility only after main() has resolved the saved skin.
+    // Mapping classic tools even briefly can leave blank windows on X11.
+    void showPlayer() {
+        show();
+        syncStandalonePanels();
+        reflowDockedWindows();
     }
 
 private:
@@ -4128,11 +3665,11 @@ private:
             if (player && player->playbackState() == QMediaPlayer::PlayingState)
                 player->pause();
             else if (player)
-                player->play();
+                playOrResume(false);
             break;
         case GlobalHotkeys::Stop:
             if (player)
-                player->stop();
+                stopPlayback();
             break;
         case GlobalHotkeys::Next:
             playNext();
@@ -4176,11 +3713,12 @@ private:
 
     // Visualization state
     int visMode;  // 0=off, 1=spectrum analyzer, 2=oscilloscope (matches Windows config_sa)
-    int saBarHeight[19];       // Current bar heights (0-15) for smooth fall-off
-    float saBarFalloffAccum[19]; // Fractional carry for saFalloffSpeed-scaled bar decay
-    int saPeakHeight[19];      // Peak dot positions
-    float saPeakVel[19];       // Peak dot fall velocity
-    float spectrumData[75];    // FFT spectrum bands (0.0-1.0)
+    static constexpr int spectrumBands = 19;
+    int saBarHeight[spectrumBands];       // Current bar heights (0-15) for smooth fall-off
+    float saBarFalloffAccum[spectrumBands]; // Fractional carry for saFalloffSpeed-scaled bar decay
+    int saPeakHeight[spectrumBands];      // Peak dot positions
+    float saPeakVel[spectrumBands];       // Peak dot fall velocity
+    float spectrumData[spectrumBands]; // Logarithmic FFT bands (0.0-1.0)
     float oscData[75];         // Oscilloscope samples (-1.0 to 1.0)
     
     // Media info for kbps/khz/mono-stereo display
@@ -4216,12 +3754,12 @@ private:
     
     // Modern skin engine (Winamp 5 XML-based skins)
     ModernSkinEngine modernSkin;
+    InlineAvs inlineAvs{this};
     bool isModernSkin = false;
+    int inlineFirst = 0, inlinePlaying = -1;
     int modernHovered = -1;  // hovered button index for modern skin
     int modernPressed = -1;  // pressed button index
-    bool modernDraggingSeek = false;
     qint64 seekDragPos = -1;   // target while dragging a seek bar; seek happens on release
-    bool modernDraggingVolume = false;
     
     void openMilkdrop() {
 #if QT_VERSION < QT_VERSION_CHECK(6, 8, 0)
@@ -4251,8 +3789,8 @@ private:
                 } else {
                     // Restore windows when exiting fullscreen
                     if (mainWasVisible) show();
-                    if (eqWasVisible && eqWindow) eqWindow->show();
-                    if (plWasVisible && playlistWindow) playlistWindow->show();
+                    if (eqWasVisible && eqWindow && !modernSkin.layout.hasEq) eqWindow->show();
+                    if (plWasVisible && playlistWindow && !modernSkin.layout.hasPlaylist) playlistWindow->show();
                 }
             });
         milkdropWindow->show();
@@ -4292,7 +3830,7 @@ private:
             }
         });
         Q_UNUSED(playPauseAction);
-        trayMenu->addAction("Stop", this, [this]() { player->stop(); update(); });
+        trayMenu->addAction("Stop", this, [this]() { stopPlayback(); update(); });
         trayMenu->addAction("Next Track", this, [this]() {
             if (playlistWindow) playNext();
         });
@@ -4313,8 +3851,8 @@ private:
                     show();
                     raise();
                     activateWindow();
-                    if (eqBtnOn && eqWindow) eqWindow->show();
-                    if (plBtnOn && playlistWindow) playlistWindow->show();
+                    if (eqBtnOn && eqWindow && !modernSkin.layout.hasEq) eqWindow->show();
+                    if (plBtnOn && playlistWindow && !modernSkin.layout.hasPlaylist) playlistWindow->show();
                 }
             }
         });

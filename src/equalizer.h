@@ -30,6 +30,13 @@ public:
     int getBandValue(int band) const;
     int getPreampValue() const;
     bool isEnabled() const;
+    bool tryToggleEnabled();
+    void toggleAuto() { autoEnabled = !autoEnabled; update(); }
+    void setSliderValue(int index, int value) {
+        if (index < 0 || index > 10) return;
+        (index ? eqValues[index - 1] : preampValue) = qBound(0, value, 63);
+        update();
+    }
     void autoLoadPreset(const QString &filePath);
     bool isAutoEnabled() const;
     void toggleShadeMode();
@@ -66,7 +73,6 @@ private:
 #else
     bool eqEnabled = false;
 #endif
-    bool tryToggleEnabled();
     bool autoEnabled = false;
     bool shadeMode = false;
     int draggingSlider = -1;

@@ -81,6 +81,7 @@ PreferencesDialog::PreferencesDialog(QWidget *parent, const PreferencesInitialSt
         // Skins category
         QTreeWidgetItem *skinsItem = addPage(nullptr, "Skins", createSkinsPage());
         addPage(skinsItem, "Classic Skins", createClassicSkinsPage());
+        addPage(skinsItem, "Modern Skins", createModernSkinsPage());
 
         // Playback category
         addPage(nullptr, "Playback", createPlaybackPage());
@@ -329,7 +330,7 @@ QWidget *PreferencesDialog::createSkinsPage() {
         layout->addSpacing(10);
         layout->addWidget(new QLabel("Select a skin category on the left.\n\n"
                                      "Classic skins (.wsz) use bitmap sprite sheets.\n"
-                                     "Modern skins are currently disabled because they can break the UI."));
+                                     "Modern skins (.wal) use XML layouts. Script support is limited."));
         layout->addStretch();
         return page;
     }
@@ -827,11 +828,11 @@ void PreferencesDialog::populateSkins() {
         // List directories (unzipped skins), skip "default" since we already show it
         QStringList skinFolders = skinsDir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
         for (const QString &folder : skinFolders) {
-            if (folder.toLower() != "default")
+            if (folder.toLower() != "default" && !isModernSkinDir(skinsDir.filePath(folder)))
                 skinListWidget->addItem(folder);
         }
         
-        // List .wsz and .zip archives (skip .wal — modern/Bento skins, not compatible)
+        // List .wsz and .zip archives (.wal files have their own page)
         QStringList archiveFilters;
         archiveFilters << "*.wsz" << "*.WSZ" << "*.zip" << "*.ZIP";
         QStringList archiveFiles = skinsDir.entryList(archiveFilters, QDir::Files);
@@ -844,7 +845,7 @@ void PreferencesDialog::populateSkins() {
 QWidget *PreferencesDialog::createModernSkinsPage() {
         QWidget *page = new QWidget();
         QVBoxLayout *layout = new QVBoxLayout(page);
-        layout->addWidget(new QLabel("<b>Modern Skins (XML)</b>"));
+        layout->addWidget(new QLabel("<b>Modern Skins (XML)</b><br>Double-click a skin to apply it. MAKI scripts are not run."));
 
         modernSkinListWidget = new QListWidget(page);
         populateModernSkins();
@@ -880,7 +881,7 @@ void PreferencesDialog::populateModernSkins() {
             QStringList folders = dir.entryList(QDir::Dirs | QDir::NoDotAndDotDot);
             for (const QString &folder : folders) {
                 QString fullPath = dir.absoluteFilePath(folder);
-                if (QFile::exists(fullPath + "/skin.xml") && !addedNames.contains(folder)) {
+                if (isModernSkinDir(fullPath) && !addedNames.contains(folder)) {
                     addedNames.insert(folder);
                     modernSkinListWidget->addItem(folder);
                     modernSkinListWidget->item(modernSkinListWidget->count() - 1)->setData(Qt::UserRole, fullPath);
@@ -895,7 +896,7 @@ void PreferencesDialog::populateModernSkins() {
             for (const QString &folder : folders) {
                 if (addedNames.contains(folder)) continue;
                 QString fullPath = skinsDir.absolutePath() + "/" + folder;
-                if (QFile::exists(fullPath + "/skin.xml")) {
+                if (isModernSkinDir(fullPath)) {
                     addedNames.insert(folder);
                     modernSkinListWidget->addItem(folder);
                     modernSkinListWidget->item(modernSkinListWidget->count() - 1)->setData(Qt::UserRole, fullPath);
@@ -913,24 +914,7 @@ void PreferencesDialog::populateModernSkins() {
 
 void PreferencesDialog::onModernSkinSelected(QListWidgetItem *item) {
         QString skinPath = item->data(Qt::UserRole).toString();
-        qDebug() << "ModernSkin: selected item" << item->text() << "path:" << skinPath;
-        if (skinPath.isEmpty()) return;
-
-        // If it's a .wal file, extract it first (ZIP archive)
-        if (skinPath.endsWith(".wal", Qt::CaseInsensitive)) {
-            QString extracted = extractSkinArchive(skinPath);
-            if (!extracted.isEmpty())
-                skinPath = extracted;
-            else
-                return;
-        }
-
-        if (QFile::exists(skinPath + "/skin.xml")) {
-            qDebug() << "ModernSkin: emitting skinChanged for" << skinPath;
-            emit skinChanged(skinPath);
-        } else {
-            qDebug() << "ModernSkin: skin.xml NOT found at" << skinPath + "/skin.xml";
-        }
+        if (!skinPath.isEmpty()) emit skinChanged(skinPath);
     }
 
 void PreferencesDialog::onSkinSelected(QListWidgetItem *item) {

@@ -36,8 +36,10 @@ Drop files, load a `.wsz`, and hit play. Qt 6 (Qt 5 still builds) talks to GStre
 
 ## 🎧 Features
 
-- **Skins.** Classic bitmaps from a folder or `.wsz` / `.zip` / `.wal`. The skin you pick is remembered. A missing file falls back to the built-in default.
+- **Skins.** Classic bitmaps from a folder or `.wsz` / `.zip`, plus experimental Winamp 5 XML layouts from folders or `.wal` archives. The skin you pick is remembered. A missing file falls back to the built-in default.
 - **Playlist.** `.m3u`, `.m3u8`, `.pls`, and `.cue`. A cue sheet becomes one row per track. A matching `.cue` next to an audio file is used the same way. Footer time is the sum of local lengths from TagLib.
+- **Queue.** In Jump to File, select a song and click **Queue** to play it after the current song. Multiple selections play in the order you queue them. Clearing the playlist also clears the queue.
+- **Saving CUE tracks.** M3U and M3U8 exports include a `#WINAMP-CUE` comment with the track boundaries and title. Winamp Linux restores those boundaries when reopening the playlist. Players that ignore the comment may play the entire album for each entry.
 - **Discs.** Play Audio CD, Play DVD, and Play Blu-ray, when the matching libraries were found at build time. An audio CD becomes one playlist row per track (CD-Text when the disc has it) and plays through the normal player. DVD and Blu-ray open the main title in the video window. Encrypted discs need libdvdcss or AACS keys already on the system. The player does not include decryption software or keys. Without the libraries the menu items stay disabled.
 - **Ticker.** Bitmap font for ASCII. A title the bitmap cannot draw (Cyrillic, for example) scrolls in a small system font.
 - **EQ.** 10 bands plus preamp (George Yohng’s EQ10) when the PCM tap is on.
@@ -74,6 +76,16 @@ Arch needs Extra’s **`projectm` 3.1.12**, which the package depends on. Do not
 ## 🦙 Skins
 
 Preferences saves the archive or folder you chose and loads it next time. Classic `.wsz` packs from [skins.webamp.org](https://skins.webamp.org/) are the usual source. The player reads them in-process (no `unzip` program). If that file is gone, you get the built-in default.
+
+For Winamp 5 skins, place a `.wal` archive or a folder containing `skin.xml` in `~/.winamp/skins/`. Open **Preferences → Skins → Modern Skins** and double-click the entry. Switch back under **Classic Skins → Winamp Default**.
+
+The XML renderer supports main layouts, groups, bitmap controls, text, spectrum bars and common playback and EQ actions. MAKI scripts do not run. Scripted animations, custom fonts and some controls may differ from Windows. Skins with built-in EQ and playlist panels hide their standalone counterparts. Use **Alt+G** and **Alt+E** to toggle the panels. Scroll the embedded playlist with the mouse wheel. Switching back restores the classic windows.
+
+### HeadAMP and inline AVS
+
+HeadAMP's yellow star switches between Advanced Visualization Studio (AVS) and the spectrum. Click the moving AVS display to cycle through four presets. This uses playback audio on Qt 6.8+ and does not capture a microphone.
+
+For a local x86 Linux build, run `packaging/avs/build.sh build` after configuring the player. This optional step downloads a pinned [vis_avs](https://github.com/grandchild/vis_avs) revision and builds its 32-bit helper. It needs Git, Ninja, CMake, a multilib C++ compiler and the 32-bit libuuid development package. Keep the resulting `build/avs/` directory beside the executable. Without the helper, the skin uses its spectrum display.
 
 ## 📊 Milkdrop
 

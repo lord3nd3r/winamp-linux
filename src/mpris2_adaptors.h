@@ -1,6 +1,7 @@
 // mpris2_adaptors.h — DBus MPRIS2 Integration
 #pragma once
 
+#include <functional>
 #include <QObject>
 #include <QStringList>
 #include <QMap>
@@ -70,6 +71,10 @@ public:
         setActivePlayer(player, audioOut);
     }
 
+    std::function<qint64()> trackLength, trackPosition;
+    std::function<void(qint64)> seekTrack;
+    std::function<void()> playTrack, stopTrack;
+
     // Gapless playback swaps the QMediaPlayer that is actually playing.
     // Follow that object so status, metadata, and volume stay on the live one.
     void setActivePlayer(QMediaPlayer *player, QAudioOutput *audioOut) {
@@ -116,8 +121,8 @@ public:
             : QStringLiteral("none");
         map["mpris:trackid"] = QVariant::fromValue(
             QDBusObjectPath(QStringLiteral("/org/mpris/MediaPlayer2/Track/") + trackToken));
-        if (m_player->duration() > 0)
-            map["mpris:length"] = m_player->duration() * 1000; // microseconds
+        if (durationMs() > 0)
+            map["mpris:length"] = durationMs() * 1000; // microseconds
         
         QMediaMetaData meta = m_player->metaData();
         QString title = meta.stringValue(QMediaMetaData::Title);
@@ -138,13 +143,14 @@ public:
     double volume() const;
     void setVolume(double v);
 
-    qlonglong position() const { return m_player->position() * 1000; } // microseconds
+    qint64 durationMs() const { return trackLength ? trackLength() : m_player->duration(); }
+    qlonglong position() const { return (trackPosition ? trackPosition() : m_player->position()) * 1000; } // microseconds
 
     bool canGoNext() const { return true; }
     bool canGoPrevious() const { return true; }
     bool canPlay() const { return true; }
     bool canPause() const { return true; }
-    bool canSeek() const { return m_player->duration() > 0; }
+    bool canSeek() const { return durationMs() > 0; }
     bool canControl() const { return true; }
 
 public slots:
@@ -155,20 +161,24 @@ public slots:
         if (m_player->playbackState() == QMediaPlayer::PlayingState)
             m_player->pause();
         else
-            m_player->play();
+            Play();
     }
-    void Stop() { m_player->stop(); }
-    void Play() { m_player->play(); }
+    void Stop() { if (stopTrack) stopTrack(); else m_player->stop(); }
+    void Play() { if (playTrack) playTrack(); else m_player->play(); }
     void Seek(qlonglong offset) {
-        qint64 newPos = m_player->position() + offset / 1000; // from microseconds
-        m_player->setPosition(qBound(0LL, newPos, m_player->duration()));
+        seekMs(position() / 1000 + offset / 1000);
     }
     void SetPosition(const QDBusObjectPath &, qlonglong pos) {
-        m_player->setPosition(pos / 1000); // from microseconds
+        seekMs(pos / 1000);
     }
     void OpenUri(const QString &uri);
 
 private:
+    void seekMs(qint64 value) {
+        if (seekTrack) seekTrack(value);
+        else m_player->setPosition(qBound(qint64(0), value, durationMs()));
+    }
+
     void emitPropertyChanged(const QString &property, const QVariant &value) {
         QDBusMessage msg = QDBusMessage::createSignal(
             "/org/mpris/MediaPlayer2",

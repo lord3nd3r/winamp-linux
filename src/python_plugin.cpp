@@ -147,8 +147,7 @@ void PythonPluginManager::handleRequest(const QJsonObject &req)
         if (!params.isEmpty())
             winamp->playTrack(params.at(0).toString());
     } else if (method == QLatin1String("play")) {
-        if (QMediaPlayer *p = winamp->getPlayer())
-            p->play();
+        winamp->playOrResume(false);
     } else if (method == QLatin1String("pause")) {
         if (QMediaPlayer *p = winamp->getPlayer()) {
             if (p->playbackState() == QMediaPlayer::PlayingState)
@@ -157,8 +156,7 @@ void PythonPluginManager::handleRequest(const QJsonObject &req)
                 p->play();
         }
     } else if (method == QLatin1String("stop")) {
-        if (QMediaPlayer *p = winamp->getPlayer())
-            p->stop();
+        winamp->stopPlayback();
     } else if (method == QLatin1String("next_track")) {
         winamp->playNext();
     } else if (method == QLatin1String("prev_track")) {
@@ -177,15 +175,12 @@ void PythonPluginManager::handleRequest(const QJsonObject &req)
         QMediaPlayer *p = winamp->getPlayer();
         result = (p && p->playbackState() == QMediaPlayer::PausedState);
     } else if (method == QLatin1String("get_position")) {
-        QMediaPlayer *p = winamp->getPlayer();
-        result = p ? p->position() / 1000.0 : 0.0;
+        result = winamp->trackPositionMs() / 1000.0;
     } else if (method == QLatin1String("get_duration")) {
-        QMediaPlayer *p = winamp->getPlayer();
-        result = p ? p->duration() / 1000.0 : 0.0;
+        result = winamp->trackLengthMs() / 1000.0;
     } else if (method == QLatin1String("seek")) {
         if (!params.isEmpty()) {
-            if (QMediaPlayer *p = winamp->getPlayer())
-                p->setPosition(static_cast<qint64>(params.at(0).toDouble() * 1000.0));
+            winamp->seekTrackMs(static_cast<qint64>(params.at(0).toDouble() * 1000.0));
         }
     } else if (method == QLatin1String("playlist_count")) {
         PlaylistWindow *pl = winamp->getPlaylistWindow();

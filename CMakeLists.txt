@@ -53,6 +53,7 @@ find_package(ZLIB REQUIRED)
 add_executable(winamp
     src/main.cpp
     src/winamp_window.h
+    src/modern_player.cpp
     src/winamp_bitmaps.h
     src/compat.h
     src/eq_dsp.h
@@ -209,6 +210,9 @@ configure_file(packaging/linux/winamp.metainfo.xml.in
                @ONLY)
 
 install(TARGETS winamp RUNTIME DESTINATION bin)
+install(DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/avs/" DESTINATION libexec/winamp/avs
+        USE_SOURCE_PERMISSIONS OPTIONAL FILES_MATCHING
+        PATTERN "winamp-avs" PATTERN "*.avs" PATTERN "libavs.so" PATTERN "LICENSE.TXT")
 install(FILES winamp.desktop DESTINATION share/applications)
 install(DIRECTORY skins/ DESTINATION share/winamp/skins)
 install(DIRECTORY assets/ DESTINATION share/winamp/resource)
@@ -271,6 +275,7 @@ add_executable(playback_tests
     src/tag_metadata.cpp
     src/dialogs.h
     src/winamp_window.h
+    src/modern_player.cpp
     src/media_library.h
     src/mpris2_adaptors.h
     src/milkdrop.h

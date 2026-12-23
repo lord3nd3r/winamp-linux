@@ -176,6 +176,21 @@ void TestEqDsp::testShortAudioSinkWrite() {
     });
     QCOMPARE(n, qint64(4));
     QCOMPARE(accepted, QByteArray("abcd"));
+
+    QByteArray pending("efgh");
+    int calls = 0;
+    auto sink = [&](const char *p, qint64 len) -> qint64 {
+        if (++calls == 2) return 0;
+        const auto n = qMin(qint64(2), len);
+        accepted.append(p, int(n));
+        return n;
+    };
+    writeOrderedPcm(pending, "ij", 2, sink);
+    QCOMPARE(accepted, QByteArray("abcdef"));
+    QCOMPARE(pending, QByteArray("ghij"));
+    writeOrderedPcm(pending, "kl", 2, sink);
+    QCOMPARE(accepted, QByteArray("abcdefghijkl"));
+    QVERIFY(pending.isEmpty());
 }
 
 void TestEqDsp::testBalanceReachesOutputChain() {

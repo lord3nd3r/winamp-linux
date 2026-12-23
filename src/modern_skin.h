@@ -11,6 +11,9 @@
 #include <QSet>
 #include <QDebug>
 #include "constants.h"
+#include "modern_layout.h"
+#include <QPainter>
+#include <QRegularExpression>
 
 // ============================================================
 // Modern Skin Engine — Winamp 5 XML-based skin support
@@ -33,8 +36,16 @@ struct ModernBitmapFontDef {
 
 class ModernSkinEngine {
 public:
+    ModernLayout layout;
+    bool selectLayout(const QString &id) {
+        return layout.select(id, [this](const QString &key) { return getBitmap(key); });
+    }
+
     bool loadSkin(const QString &dir) {
-        skinDir = dir;
+        skinDir = QFileInfo(dir).canonicalFilePath();
+        if (skinDir.isEmpty()) return false;
+        layout = ModernLayout();
+        xmlRemaining = 8 * 1024 * 1024;
         bitmapDefs.clear();
         loadedBitmaps.clear();
         imageCache.clear();
@@ -42,7 +53,7 @@ public:
         skinName.clear();
         valid = false;
 
-        QString skinXml = skinDir + "/skin.xml";
+        QString skinXml = resolveFilePath("skin.xml");
         if (!QFile::exists(skinXml)) {
             qDebug() << "ModernSkin: skin.xml not found at" << skinXml;
             return false;
@@ -65,16 +76,16 @@ public:
         }
         if (missing > 10) qDebug() << "  ... and" << (missing - 10) << "more missing";
         
-        valid = !loadedBitmaps.isEmpty();
+        valid = !loadedBitmaps.isEmpty() && selectLayout(QString());
         return valid;
     }
 
     QPixmap getBitmap(const QString &id) const {
-        return loadedBitmaps.value(id);
+        return loadedBitmaps.value(id.toLower());
     }
 
     bool hasBitmap(const QString &id) const {
-        return loadedBitmaps.contains(id);
+        return loadedBitmaps.contains(id.toLower());
     }
 
     bool isValid() const { return valid; }
@@ -197,7 +208,8 @@ public:
 private:
     static constexpr int kMaxIncludeDepth = 10;
 
-    void parseFile(const QString &filePath, int depth, QSet<QString> &visited) {
+    void parseFile(const QString &filePath, int depth, QSet<QString> &visited,
+                   ModernLayout::Cursor cursor = {}) {
         // Guard against excessive include depth (malicious/malformed skins)
         if (depth > kMaxIncludeDepth) {
             qWarning() << "ModernSkin: include depth limit exceeded at" << filePath;
@@ -207,7 +219,7 @@ private:
         // Case-insensitive file open for Linux
         QString resolved = resolveCasePath(filePath);
         QString canonical = QFileInfo(resolved).canonicalFilePath();
-        if (canonical.isEmpty()) canonical = resolved;
+        if (!canonical.startsWith(skinDir + "/") || visited.size() >= 256) return;
 
         // Guard against circular includes
         if (visited.contains(canonical)) {
@@ -219,18 +231,36 @@ private:
         QFile file(resolved);
         if (!file.open(QIODevice::ReadOnly | QIODevice::Text)) return;
 
-        QXmlStreamReader xml(&file);
+        // Wasabi includes are fragments. Its colon-separated component names
+        // are literal names, sometimes with more than one colon.
+        if (file.size() > xmlRemaining) return;
+        QByteArray bytes = file.read(xmlRemaining + 1);
+        xmlRemaining -= bytes.size();
+        if (xmlRemaining < 0) return;
+        QString text = QString::fromUtf8(bytes);
+        text.remove(QRegularExpression(QStringLiteral(R"(^\s*<\?xml\s[^?]*\?>)")));
+        static const QRegularExpression component(QStringLiteral(R"((</?)([\w.-]+(?::[\w.-]+)+))"));
+        auto matches = component.globalMatch(text);
+        while (matches.hasNext()) {
+            const auto m = matches.next();
+            QString name = m.captured(2);
+            text.replace(m.capturedStart(2), name.size(), name.replace(':', '_'));
+        }
+        QXmlStreamReader xml("<fragment>" + text + "</fragment>");
+        xml.setNamespaceProcessing(false);
         QString baseDir = QFileInfo(resolved).absolutePath();
 
         while (!xml.atEnd()) {
             xml.readNext();
+            if (xml.isStartElement() || xml.isEndElement()) layout.read(xml, cursor);
             if (xml.isStartElement()) {
                 if (xml.name() == u"include") {
                     QString includeFile = xml.attributes().value("file").toString();
+                    includeFile.replace('\\', '/');
                     if (!includeFile.isEmpty()) {
                         // Resolve include path case-insensitively
                         QString includePath = resolveCasePath(baseDir + "/" + includeFile);
-                        parseFile(includePath, depth + 1, visited);
+                        parseFile(includePath, depth + 1, visited, cursor);
                     }
                 } else if (xml.name() == u"skininfo") {
                     while (!(xml.isEndElement() && xml.name() == u"skininfo") && !xml.atEnd()) {
@@ -265,7 +295,7 @@ private:
         def.h = attrs.value("h").toInt();
         def.gammagroup = attrs.value("gammagroup").toString();
 
-        bitmapDefs[id] = def;
+        bitmapDefs[id.toLower()] = def;
     }
 
     void parseBitmapFontElement(QXmlStreamReader &xml) {
@@ -317,7 +347,10 @@ private:
     }
 
     QString resolveFilePath(const QString &relPath) const {
-        return resolveCasePath(skinDir + "/" + relPath);
+        QString path = relPath;
+        path.replace('\\', '/');
+        const QString resolved = QFileInfo(resolveCasePath(skinDir + "/" + path)).canonicalFilePath();
+        return resolved.startsWith(skinDir + "/") ? resolved : QString();
     }
 
     void loadAllBitmaps() {
@@ -327,6 +360,7 @@ private:
 
             // Load the full image file (cached per path, case-insensitive)
             QString fullPath = resolveFilePath(def.file);
+            if (fullPath.isEmpty()) continue;
             if (!imageCache.contains(fullPath)) {
                 QImage img(fullPath);
                 if (!img.isNull()) {
@@ -352,6 +386,7 @@ private:
         }
     }
 
+    qint64 xmlRemaining = 0;
     QString skinDir;
     QString skinName;
     bool valid = false;

@@ -5,6 +5,7 @@
 // and dynamic limiter. This is the REAL Winamp EQ algorithm.
 #pragma once
 
+#include <QByteArray>
 #include <cmath>
 #include <cstdint>
 #include <cstring>
@@ -58,6 +59,20 @@ inline std::int64_t writeAcceptedBytes(const char *data, std::int64_t bytes, Wri
         offset += n;
     }
     return offset;
+}
+
+// Keep unaccepted PCM in order even if the sink regains capacity between
+// writes. Avoid a copy on the normal, fully writable path.
+template <typename WriteFn>
+inline void writeOrderedPcm(QByteArray &pending, const char *data, int bytes, WriteFn &&write) {
+    if (!pending.isEmpty()) {
+        pending.remove(0, int(writeAcceptedBytes(pending.constData(), pending.size(), write)));
+    }
+    const int sent = pending.isEmpty() ? int(writeAcceptedBytes(data, bytes, write)) : 0;
+    if (sent < bytes) pending.append(data + sent, bytes - sent);
+    constexpr int maxPending = 256 * 1024;
+    if (pending.size() > maxPending)
+        pending.remove(0, pending.size() - maxPending);
 }
 
 inline PlaybackOutputGain playbackOutputGain(int volume, int balance) {

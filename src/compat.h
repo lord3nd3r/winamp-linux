@@ -3,6 +3,7 @@
 // audio output, mouse event handling, and network stream operations.
 #pragma once
 
+#include <functional>
 #include <QMediaPlayer>
 #include <QMouseEvent>
 #include <QPixmap>
@@ -24,6 +25,7 @@
 // start another open.
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 struct WaSourceRequest {
+    std::function<void()> applied;
     int epoch = 0;
     bool draining = false;
     bool sealed = false;
@@ -121,20 +123,25 @@ inline void waPumpSource(QMediaPlayer *player) {
     gate.requests[player].pending = false;
     gate.requests[player].useDevice = false;
     const int epoch = req.epoch;
+    gate.requests[player].applied = {};
     waApplySourceRequest(player, req);
+    if (req.applied && gate.requests.value(player).epoch == epoch)
+        req.applied();
     const WaSourceRequest now = gate.requests.value(player);
     if (now.pending && now.epoch != epoch &&
         player->mediaStatus() != QMediaPlayer::LoadingMedia)
         waPumpSource(player);
 }
 
-inline void waQueueSource(QMediaPlayer *player, const QUrl &url, QIODevice *device, bool useDevice) {
+inline void waQueueSource(QMediaPlayer *player, const QUrl &url, QIODevice *device, bool useDevice,
+                          std::function<void()> applied = {}) {
     if (!player)
         return;
     waEnsureSourcePump(player);
     WaSourceRequest &slot = waSourceGate().requests[player];
     if (slot.sealed)
         return;
+    slot.applied = std::move(applied);
     ++slot.epoch;
     slot.pending = true;
     slot.useDevice = useDevice;
@@ -202,8 +209,9 @@ static inline QPoint waMouseGlobalPos(const QMouseEvent *event) {
 static inline QPointF waMousePos(const QMouseEvent *event) {
     return event->localPos();
 }
-static inline void waSetSource(QMediaPlayer *player, const QUrl &url) {
+static inline void waSetSource(QMediaPlayer *player, const QUrl &url, std::function<void()> applied = {}) {
     player->setMedia(url);
+    if (applied) applied();
 }
 static inline QUrl waSource(const QMediaPlayer *player) {
     return player->media().request().url();
@@ -257,11 +265,12 @@ static inline QPoint waMouseGlobalPos(const QMouseEvent *event) {
 static inline QPointF waMousePos(const QMouseEvent *event) {
     return event->position();
 }
-static inline void waSetSource(QMediaPlayer *player, const QUrl &url) {
+static inline void waSetSource(QMediaPlayer *player, const QUrl &url, std::function<void()> applied = {}) {
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
-    waQueueSource(player, url, nullptr, false);
+    waQueueSource(player, url, nullptr, false, std::move(applied));
 #else
     player->setSource(url);
+    if (applied) applied();
 #endif
 }
 static inline QUrl waSource(const QMediaPlayer *player) {

@@ -1,4 +1,5 @@
 #include "playlist.h"
+#include <QSaveFile>
 #include "winamp_window.h"
 #include "tag_metadata.h"
 #include "cue_sheet.h"
@@ -9,6 +10,7 @@
 #include <QThread>
 #include <QDirIterator>
 #include <algorithm>
+#include <limits>
 #include <random>
 
 PlaylistWindow::~PlaylistWindow() {
@@ -275,25 +277,58 @@ void PlaylistWindow::applyRowsMoved(int sourceStart, int sourceEnd, int destinat
     }
 }
 
+void PlaylistWindow::setPlaylistSkin(const ModernSkinEngine *skin) {
+    // Only take over the classic frame when all the needed artwork exists.
+    if (skin && (skin->layout.hasPlaylist || skin->layout.playlistButtons.isEmpty() ||
+                 skin->layout.frameElements().isEmpty()))
+        skin = nullptr;
+    for (const auto *part : {"top.left", "top.tile", "top.right", "titlebar.middle",
+                             "left", "middle", "right", "bottom.left", "bottom.middle",
+                             "bottom.right", "button.close"}) {
+        if (skin && !skin->hasBitmap(QStringLiteral("window.normal.") + part))
+            skin = nullptr;
+    }
+    if (!skin && !playlistSkin) return;
+    if (shadeMode) toggleShadeMode();
+    if (!playlistSkin) classicSize = size();
+    else framedSize = size();
+    playlistSkin = skin;
+    hoveredAction.clear();
+    frameButtons.clear();
+    if (skin) {
+        const auto &layout = skin->layout;
+        setMinimumSize(qBound(275, layout.playlistLayout.number("minimum_w"), 4096),
+                       qBound(116, layout.playlistLayout.number("minimum_h"), 4096));
+        const QSize defaults(layout.playlistContainer.number("default_w", minimumWidth()),
+                             layout.playlistContainer.number("default_h", minimumHeight()));
+        resize(framedSize.isValid() ? framedSize : defaults);
+    } else {
+        setMinimumSize(275, 116);
+        resize(classicSize);
+    }
+    updateListGeometry();
+    applyPlaylistColors();
+    update();
+}
+
 void PlaylistWindow::applyPlaylistColors() {
-    if (g_isModernSkin) {
-        listWidget->setStyleSheet(
-            QString("QListWidget {"
-            "  background-color: #1b1c28;"
-            "  color: #c0c0d0;"
-            "  border: none;"
-            "  font-family: 'Arial', 'Helvetica';"
-            "  font-size: 8pt;"
-            "  selection-background-color: #3a3b52;"
-            "  selection-color: #ffffff;"
-            "}"
-            "QListWidget::item {"
-            "  padding: 1px 2px;"
-            "}"
-            "QListWidget::item:hover {"
-            "  background-color: #2a2b3e;"
-            "}")
-        );
+    listWidget->setVerticalScrollBarPolicy(playlistSkin ? Qt::ScrollBarAsNeeded : Qt::ScrollBarAlwaysOff);
+    if (playlistSkin) {
+        const auto &colors = playlistSkin->layout.listColors;
+        listWidget->setStyleSheet(QString(
+            "QListWidget {background:%1; color:%2; border:none; font-family:'%3'; font-size:%4pt;"
+            "selection-background-color:%5; selection-color:%6;}"
+            "QListWidget::item {padding:1px 4px;}"
+            "QScrollBar:vertical {width:9px; background:%1;}"
+            "QScrollBar::handle:vertical {background:%2; min-height:14px; margin:1px;}"
+            "QScrollBar::add-line:vertical,QScrollBar::sub-line:vertical {height:0;}"
+            "QScrollBar::add-page:vertical,QScrollBar::sub-page:vertical {background:none;}")
+            .arg(colors.value("wasabi.list.background", Qt::black).name())
+            .arg(colors.value("wasabi.list.text", Qt::lightGray).name())
+            .arg(useCustomPlaylistFont ? playlistFontFamily : QStringLiteral("Sans Serif"))
+            .arg(useCustomPlaylistFont ? playlistFontSize : 9)
+            .arg(colors.value("wasabi.list.text.selected.background", Qt::darkGray).name())
+            .arg(colors.value("wasabi.list.text.selected", Qt::white).name()));
     } else {
         // Default to the classic Courier New look unless the user opted into a custom font
         // (Preferences > Playlist); playlistFontFamily/playlistFontSize already default to
@@ -324,9 +359,27 @@ void PlaylistWindow::applyPlaylistColors() {
 }
 
 void PlaylistWindow::updateListGeometry() {
-    if (g_isModernSkin) {
-        // Modern skin: 6px side borders, ~22px top (titlebar 18 + border 5 - 1), 35px bottom (buttons)
-        listWidget->setGeometry(6, 22, width() - 12, height() - 22 - 35);
+    if (playlistSkin) {
+        const auto &layout = playlistSkin->layout;
+        frameButtons.clear();
+        auto addButton = [&](const SkinElement &e) {
+            if (e.tag != "button") return;
+            const auto pix = playlistSkin->getBitmap(e.get("image"));
+            if (pix.isNull()) return;
+            SkinControl button;
+            static_cast<SkinElement &>(button) = e;
+            button.action = e.get("action").toUpper();
+            button.rect = QRect(e.number("x") + (e.number("relatx") ? width() : 0),
+                                e.number("y") + (e.number("relaty") ? height() : 0),
+                                e.number("w", pix.width()), e.number("h", pix.height()));
+            frameButtons.append(button);
+        };
+        for (const auto &e : layout.frameElements()) addButton(e);
+        for (const auto &e : layout.playlistButtons) addButton(e);
+        // The standard frame's horizontal slices include 8px of list fill.
+        const int top = playlistSkin->getBitmap("window.normal.top.left").height() - 8;
+        const int bottom = playlistSkin->getBitmap("window.normal.bottom.left").height() - 8;
+        listWidget->setGeometry(rect().adjusted(20, top, -20, -bottom));
     } else {
         listWidget->setGeometry(12, 20, width() - 12 - 20, height() - 20 - 38);
     }
@@ -432,25 +485,7 @@ bool PlaylistWindow::eventFilter(QObject *obj, QEvent *event) {
         }
         // Ctrl+S — save playlist
         if (key == Qt::Key_S && mods == Qt::ControlModifier) {
-            // Trigger save directly
-            QString fileName = QFileDialog::getSaveFileName(this, "Save Playlist", "",
-                "M3U Playlist (*.m3u);;M3U8 Playlist (*.m3u8);;All Files (*)");
-            if (!fileName.isEmpty()) {
-                QFile file(fileName);
-                if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                    QTextStream out(&file);
-                    out << "#EXTM3U\n";
-                    for (int i = 0; i < tracks.size(); i++) {
-                        qint64 durSec = (i < trackDurations.size()) ? trackDurations[i] / 1000 : -1;
-                        QString title = QFileInfo(tracks[i]).baseName();
-                        out << "#EXTINF:" << durSec << "," << title << "\n";
-                        out << tracks[i] << "\n";
-                    }
-                    file.close();
-                } else {
-                    QMessageBox::warning(this, "Save Playlist", "Could not save playlist:\n" + file.errorString());
-                }
-            }
+            promptSavePlaylist();
             return true;
         }
         // Ctrl+Alt+G — generate HTML playlist
@@ -488,7 +523,7 @@ void PlaylistWindow::removeSelected() {
     for (int row : rows) {
         if (row >= 0 && row < tracks.size()) {
             if (playlistRecycleBinEnabled) {
-                removedTracksStack.append(qMakePair(row, tracks[row]));
+                removedTracksStack.append(RemovedTrack{row, tracks[row], durationAt(row), spanAt(row)});
                 while (removedTracksStack.size() > 20)
                     removedTracksStack.removeFirst();
             }
@@ -505,11 +540,18 @@ void PlaylistWindow::removeSelected() {
 
 void PlaylistWindow::restoreLastRemoved() {
     if (removedTracksStack.isEmpty()) return;
-    auto entry = removedTracksStack.takeLast();
-    int idx = qBound(0, entry.first, tracks.size());
-    tracks.insert(idx, entry.second);
-    trackDurations.insert(qMin(idx, trackDurations.size()), 0);
-    trackSpans.insert(qMin(idx, trackSpans.size()), CueSpan());
+    const auto entry = removedTracksStack.takeLast();
+    const int idx = qBound(0, entry.index, int(tracks.size()));
+    tracks.insert(idx, entry.path);
+    trackDurations.insert(idx, entry.duration);
+    trackSpans.insert(idx, entry.span);
+    // A probe may have completed or been cancelled while the row was absent.
+    if (entry.duration <= 0 && entry.span.endMs < 0 && !isRemoteMediaLocation(entry.path)
+        && !isDiscLocation(entry.path) && durationProbePath != entry.path
+        && !durationProbeQueue.contains(entry.path)) {
+        durationProbeQueue.append(entry.path);
+        if (!durationProbeActive) startNextDurationProbe();
+    }
     rebuildListDisplay();
     updateTotalTimeDisplay();
 }
@@ -612,6 +654,24 @@ static void permutePlaylist(QList<QString> *tracks, QList<qint64> *durations, QV
     *tracks = nt;
     *durations = nd;
     *spans = ns;
+}
+
+void PlaylistWindow::removeDuplicates() {
+    // Different CUE tracks can share the same file. Keep the first copy of
+    // each playable range, including its original label and measured length.
+    QSet<QPair<QString, QPair<qint64, qint64>>> seen;
+    QVector<int> keep;
+    for (int i = 0; i < tracks.size(); ++i) {
+        const auto span = spanAt(i);
+        const auto key = qMakePair(tracks[i], qMakePair(span.startMs, span.endMs));
+        if (seen.contains(key)) continue;
+        seen.insert(key);
+        keep.append(i);
+    }
+    if (keep.size() == tracks.size()) return;
+    permutePlaylist(&tracks, &trackDurations, &trackSpans, keep);
+    rebuildListDisplay();
+    updateTotalTimeDisplay();
 }
 
 void PlaylistWindow::sortByTitle() {
@@ -730,15 +790,66 @@ void PlaylistWindow::updateTotalTimeDisplay() {
     update();
 }
 
+void PlaylistWindow::promptSavePlaylist() {
+    const QString name = QFileDialog::getSaveFileName(this, "Save Playlist", "",
+        "M3U Playlist (*.m3u);;M3U8 Playlist (*.m3u8);;All Files (*)");
+    if (!name.isEmpty() && !savePlaylistFile(name))
+        QMessageBox::warning(this, "Save Playlist", "Could not save playlist:\n" + name);
+}
+
+bool PlaylistWindow::savePlaylistFile(const QString &fileName) const {
+    QSaveFile file(fileName);
+    if (!file.open(QIODevice::WriteOnly)) return false;
+    auto write = [&](const QByteArray &line) { return file.write(line) == line.size(); };
+    if (!write("#EXTM3U\n")) return false;
+    for (int i = 0; i < tracks.size(); ++i) {
+        const CueSpan span = spanAt(i);
+        QString title = span.title.isEmpty() ? playlistEntryLabel(tracks[i]) : span.title;
+        title.replace('\n', ' ').replace('\r', ' ');
+        if (!write("#EXTINF:" + QByteArray::number(durationAt(i) / 1000) + "," + title.toUtf8() + "\n"))
+            return false;
+        // Other M3U readers ignore comments. Keep millisecond offsets and the
+        // original UTF-8 label for an exact round trip through this player.
+        if (span.startMs || span.endMs >= 0 || !span.title.isEmpty()) {
+            if (!write("#WINAMP-CUE:" + QByteArray::number(span.startMs) + "," +
+                       QByteArray::number(span.endMs) + "," + span.title.toUtf8().toBase64() + "\n"))
+                return false;
+        }
+        if (!write(tracks[i].toUtf8() + "\n")) return false;
+    }
+    return file.commit();
+}
+
+bool PlaylistWindow::loadPlaylistFile(const QString &fileName, bool replace) {
+    QFile file(fileName);
+    if (!file.open(QIODevice::ReadOnly)) return false;
+    const auto data = file.readAll();
+    if (file.error() != QFileDevice::NoError) return false;
+    const auto base = QUrl::fromLocalFile(QFileInfo(fileName).absolutePath() + '/');
+    QStringList tags;
+    const auto entries = playlistEntries(data, base, &tags);
+    QVector<int> valid;
+    for (int i = 0; i < entries.size(); ++i) {
+        const QString &path = entries[i];
+        if (isRemoteMediaLocation(path) || isDiscLocation(path) || QFileInfo(path).isFile())
+            valid.append(i);
+    }
+    if (valid.isEmpty() && data.trimmed() != "#EXTM3U") return false;
+    if (replace) clearPlaylist();
+    for (int i : valid) addTrack(entries[i], tags[i]);
+    return true;
+}
+
 int PlaylistWindow::addPlaylistText(const QByteArray &data, const QUrl &base) {
     const int before = tracks.size();
-    const QStringList entries = playlistEntries(data, base);
-    for (const QString &entry : entries)
-        addTrack(entry);
+    QStringList tags;
+    const QStringList entries = playlistEntries(data, base, &tags);
+    for (int i = 0; i < entries.size(); ++i)
+        addTrack(entries[i], tags[i]);
     return tracks.size() - before;
 }
 
-void PlaylistWindow::addTrack(const QString &filePath) {
+void PlaylistWindow::addTrack(const QString &filePath, const QString &cueTag) {
     QString location = filePath.trimmed();
     if (location.isEmpty()) return;
 
@@ -753,6 +864,18 @@ void PlaylistWindow::addTrack(const QString &filePath) {
     tracks.append(location);
     trackSpans.append(CueSpan());
     trackDurations.append(0); // Start with 0, probe async
+    if (!cueTag.isEmpty() && !remote && !disc) {
+        const auto fields = cueTag.split(',');
+        bool startOk = false, endOk = false;
+        const auto start = fields.value(0).toLongLong(&startOk);
+        const auto end = fields.value(1).toLongLong(&endOk);
+        if (fields.size() == 3 && startOk && endOk && start >= 0 &&
+            (end == -1 || end > start) && qMax(start, end) <= std::numeric_limits<qint64>::max() / 1000) {
+            trackSpans.last() = CueSpan{start, end, QString::fromUtf8(QByteArray::fromBase64(fields[2].toLatin1()))};
+            if (end >= 0) trackDurations.last() = end - start;
+            item->setText(trackDisplayName(tracks.size() - 1, location));
+        }
+    }
     if (disc) {
         CueSpan span;
         span.title = discLocationLabel(location);
@@ -811,7 +934,9 @@ int PlaylistWindow::addCueTracks(const CueSheet &sheet) {
 
 void PlaylistWindow::addFolderAsync(const QString &dirPath, bool autoPlay) {
     const auto alive = folderScanAlive;
-    QThread *thread = QThread::create([this, alive, dirPath, autoPlay]() {
+    const auto scan = scanGeneration;
+    const auto request = autoPlay ? ++autoplayGeneration : autoplayGeneration;
+    QThread *thread = QThread::create([this, alive, dirPath, autoPlay, scan, request]() {
         QDirIterator it(dirPath, {"*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a", "*.aac", "*.wma", "*.opus",
                                  "*.avi", "*.mkv", "*.mp4", "*.m4v", "*.webm", "*.mov", "*.mpg", "*.mpeg", "*.wmv", "*.ogv"},
                         QDir::Files, QDirIterator::Subdirectories);
@@ -827,14 +952,14 @@ void PlaylistWindow::addFolderAsync(const QString &dirPath, bool autoPlay) {
         if (!alive->load())
             return;
 
-        QMetaObject::invokeMethod(this, [this, alive, files, autoPlay]() {
-            if (!alive->load())
+        QMetaObject::invokeMethod(this, [this, alive, files, autoPlay, scan, request]() {
+            if (!alive->load() || scan != scanGeneration)
                 return;
             int startIdx = tracks.size();
             for (const QString &file : files) {
                 addTrack(file);
             }
-            if (autoPlay && startIdx < tracks.size()) {
+            if (autoPlay && request == autoplayGeneration && startIdx < tracks.size()) {
                 setCurrentTrackIndex(startIdx);
                 if (mainWindow)
                     mainWindow->playTrack(tracks[startIdx]);
@@ -914,7 +1039,34 @@ void PlaylistWindow::onDurationProbeTimeout() {
     startNextDurationProbe();
 }
 
+void PlaylistWindow::queueTrack(int row) {
+    if (row >= 0 && row < trackCount())
+        playQueue.append(QueuedTrack{trackAt(row), spanAt(row), row});
+}
+
+int PlaylistWindow::queuedTrack(bool consume) {
+    while (!playQueue.isEmpty()) {
+        const auto &entry = playQueue.first();
+        auto matches = [&](int i) {
+            return trackAt(i) == entry.file && spanAt(i).startMs == entry.span.startMs
+                && spanAt(i).endMs == entry.span.endMs;
+        };
+        int row = entry.row;
+        if (!matches(row)) {
+            row = 0;
+            while (row < trackCount() && !matches(row)) ++row;
+        }
+        if (consume || row == trackCount()) playQueue.removeFirst();
+        if (row < trackCount()) return row;
+    }
+    return -1;
+}
+
 void PlaylistWindow::clearPlaylist() {
+    ++scanGeneration;
+    for (auto *thread : folderScanThreads) thread->requestInterruption();
+    cancelFolderAutoplay();
+    playQueue.clear();
     cancelDurationProbes();
     listWidget->clear();
     tracks.clear();
@@ -929,7 +1081,7 @@ void PlaylistWindow::paintEvent(QPaintEvent *event) {
     painter.setRenderHint(QPainter::Antialiasing, false);
     
     // ---- Modern skin mode ----
-    if (g_isModernSkin && g_modernSkin) {
+    if (playlistSkin) {
         paintModernPlaylist(painter);
         return;
     }
@@ -1064,144 +1216,57 @@ void PlaylistWindow::paintEvent(QPaintEvent *event) {
 }
 
 void PlaylistWindow::paintModernPlaylist(QPainter &p) {
-    auto &ms = *g_modernSkin;
-    int w = width();
-    int h = height();
-    
-    // ---- Base texture fill ----
-    QPixmap baseTex = ms.getBitmap("wasabi.frame.basetexture");
-    if (!baseTex.isNull()) {
-        for (int ty = 0; ty < h; ty += baseTex.height())
-            for (int tx = 0; tx < w; tx += baseTex.width())
-                p.drawPixmap(tx, ty, baseTex);
-    } else {
-        p.fillRect(0, 0, w, h, QColor(43, 45, 61));
-    }
-    
-    // ---- Titlebar (18px) ----
-    QPixmap tbLeft = ms.getBitmap("wasabi.frame.top.left");
-    QPixmap tbCenter = ms.getBitmap("wasabi.frame.top");
-    QPixmap tbRight = ms.getBitmap("wasabi.frame.top.right");
-    
-    if (!tbLeft.isNull()) p.drawPixmap(0, 0, tbLeft);
-    if (!tbCenter.isNull()) {
-        for (int tx = 10; tx < w - 10; tx += tbCenter.width()) {
-            int tw = qMin(tbCenter.width(), w - 10 - tx);
-            p.drawPixmap(tx, 0, tbCenter, 0, 0, tw, 18);
-        }
-    }
-    if (!tbRight.isNull()) p.drawPixmap(w - 10, 0, tbRight);
-    
-    // Titlebar text background
-    QPixmap tbTextLeft = ms.getBitmap(isActiveWindow() ?
-        "wasabi.titlebar.left.active" : "wasabi.titlebar.left.inactive");
-    QPixmap tbTextCenter = ms.getBitmap(isActiveWindow() ?
-        "wasabi.titlebar.center.active" : "wasabi.titlebar.center.inactive");
-    QPixmap tbTextRight = ms.getBitmap(isActiveWindow() ?
-        "wasabi.titlebar.right.active" : "wasabi.titlebar.right.inactive");
-    
-    if (!tbTextLeft.isNull()) p.drawPixmap(10, 5, tbTextLeft);
-    if (!tbTextCenter.isNull()) {
-        for (int tx = 20; tx < w - 55; tx += tbTextCenter.width()) {
-            int tw = qMin(tbTextCenter.width(), w - 55 - tx);
-            p.drawPixmap(tx, 5, tbTextCenter, 0, 0, tw, tbTextCenter.height());
-        }
-    }
-    if (!tbTextRight.isNull()) p.drawPixmap(w - 55, 5, tbTextRight);
-    
-    // Title text
-    p.setPen(QColor(200, 200, 220));
-    p.setFont(QFont("Arial", 7, QFont::Bold));
-    p.drawText(15, 14, "PLAYLIST EDITOR");
-    
-    // Close button
-    QPixmap closeBg = ms.getBitmap("wasabi.button.bg.title");
-    QPixmap closeBtn = ms.getBitmap("wasabi.button.exit");
-    if (!closeBg.isNull()) p.drawPixmap(w - 18, 4, closeBg);
-    if (!closeBtn.isNull()) p.drawPixmap(w - 17, 4, closeBtn);
-    
-    // ---- Playlist content area frame ----
-    int fy = 18; // below titlebar
-    
-    // Frame borders from player.pl.* bitmaps
-    QPixmap plTL = ms.getBitmap("player.pl.topleft");       // 6x5
-    QPixmap plTC = ms.getBitmap("player.pl.topcenter");     // 10x5
-    QPixmap plTR = ms.getBitmap("player.pl.topright");      // 6x5
-    QPixmap plL = ms.getBitmap("player.pl.left");           // 6x5
-    QPixmap plR = ms.getBitmap("player.pl.right");          // 6x5
-    QPixmap plBL = ms.getBitmap("player.pl.bottomleft");    // 20x67
-    QPixmap plBR = ms.getBitmap("player.pl.bottomright");   // 20x67
-    QPixmap plBC = ms.getBitmap("player.pl.bottomcenter");  // 10x25
-    
-    // Top border
-    if (!plTL.isNull()) p.drawPixmap(0, fy, plTL);
-    if (!plTC.isNull()) {
-        for (int tx = 6; tx < w - 6; tx += plTC.width()) {
-            int tw = qMin(plTC.width(), w - 6 - tx);
-            p.drawPixmap(tx, fy, plTC, 0, 0, tw, plTC.height());
-        }
-    }
-    if (!plTR.isNull()) p.drawPixmap(w - 6, fy, plTR);
-    
-    // Side borders
-    int borderTop = fy + 5;
-    int borderBottom = h - 67; // bottom corners are 67px tall
-    for (int by = borderTop; by < borderBottom; by += 5) {
-        int bh = qMin(5, borderBottom - by);
-        if (!plL.isNull()) p.drawPixmap(0, by, plL, 0, 0, 6, bh);
-        if (!plR.isNull()) p.drawPixmap(w - 6, by, plR, 0, 0, 6, bh);
-    }
-    
-    // Body fill
-    p.fillRect(6, borderTop, w - 12, borderBottom - borderTop, QColor(27, 28, 40));
-    
-    // Bottom corners and center
-    if (!plBL.isNull()) p.drawPixmap(0, h - 67, plBL);
-    if (!plBR.isNull()) p.drawPixmap(w - 20, h - 67, plBR);
-    if (!plBC.isNull()) {
-        for (int tx = 20; tx < w - 20; tx += plBC.width()) {
-            int tw = qMin(plBC.width(), w - 20 - tx);
-            p.drawPixmap(tx, h - 25, plBC, 0, 0, tw, plBC.height());
-        }
-    }
-    // Fill area between bottom corners above bottom center strip
-    p.fillRect(20, h - 67, w - 40, 42, QColor(27, 28, 40));
-    
-    // ---- Bottom buttons ----
-    int btnY = h - 23;
-    
-    // Button backgrounds and images
-    auto drawPlBtn = [&](const QString &bgId, const QString &btnId, int bx, int by) {
-        QPixmap bg = ms.getBitmap(bgId);
-        QPixmap btn = ms.getBitmap(btnId);
-        if (!bg.isNull()) p.drawPixmap(bx, by, bg);
-        if (!btn.isNull()) p.drawPixmap(bx + 3, by + 4, btn);
+    auto part = [this](const QString &id) {
+        return playlistSkin->getBitmap("window.normal." + id);
     };
-    
-    drawPlBtn("player.pl.button.add.bg", "player.pl.button.add", 5, btnY);
-    drawPlBtn("player.pl.button.rem.bg", "player.pl.button.rem", 48, btnY);
-    drawPlBtn("player.pl.button.sel.bg", "player.pl.button.sel", 93, btnY);
-    drawPlBtn("player.pl.button.misc.bg", "player.pl.button.misc", 132, btnY);
-    
-    // List button (right-aligned)
-    QPixmap listBg = ms.getBitmap("player.pl.button.list.bg");
-    QPixmap listBtn = ms.getBitmap("player.pl.button.list");
-    if (!listBg.isNull()) p.drawPixmap(w - 115, btnY, listBg);
-    if (!listBtn.isNull()) p.drawPixmap(w - 112, btnY + 4, listBtn);
-    
-    // Time display
-    QPixmap timeBg = ms.getBitmap("player.pl.time");
-    if (!timeBg.isNull()) p.drawPixmap(w - 62, btnY - 2, timeBg);
-    
-    // Total time text
-    if (!totalTimeStr.isEmpty()) {
-        ms.drawBitmapText(p, "player.pe.time.font", totalTimeStr.toUpper(),
-                         w - 55, btnY + 5, 55);
+    const int w = width(), h = height();
+    const auto tl = part("top.left"), tr = part("top.right");
+    const auto bl = part("bottom.left"), br = part("bottom.right");
+    const auto left = part("left"), right = part("right");
+    const int body = h - tl.height() - bl.height();
+    p.fillRect(rect(), Qt::black);
+    p.drawPixmap(0, 0, tl);
+    p.drawTiledPixmap(tl.width(), 0, w - tl.width() - tr.width(), tl.height(), part("top.tile"));
+    p.drawPixmap(w - tr.width(), 0, tr);
+    const auto title = part("titlebar.middle");
+    p.drawPixmap((w - title.width()) / 2, 0, title);
+    p.drawTiledPixmap(0, tl.height(), left.width(), body, left);
+    p.drawTiledPixmap(left.width(), tl.height(), w - left.width() - right.width(), body, part("middle"));
+    p.drawTiledPixmap(w - right.width(), tl.height(), right.width(), body, right);
+    p.drawPixmap(0, h - bl.height(), bl);
+    p.drawTiledPixmap(bl.width(), h - bl.height(), w - bl.width() - br.width(), bl.height(), part("bottom.middle"));
+    p.drawPixmap(w - br.width(), h - br.height(), br);
+
+    QFont font("Serif");
+    font.setPixelSize(12);
+    font.setBold(true);
+    font.setLetterSpacing(QFont::AbsoluteSpacing, 1);
+    p.setFont(font);
+    p.setPen(QColor(196, 177, 130));
+    p.drawText(QRect(0, title.height() / 2 - 6, w, 22), Qt::AlignCenter,
+               playlistSkin->layout.playlistContainer.get("name").toUpper());
+    for (const auto &button : frameButtons) {
+        auto pix = playlistSkin->getBitmap(button.get("image"));
+        if (button.action == hoveredAction) {
+            const auto hover = playlistSkin->getBitmap(button.get("hoverimage"));
+            if (!hover.isNull()) pix = hover;
+        }
+        p.drawPixmap(button.rect, pix);
     }
-    
-    // Resizer
-    QPixmap resizer = ms.getBitmap("player.pl.resizer");
-    if (!resizer.isNull()) p.drawPixmap(w - 24, btnY + 4, resizer);
+}
+
+QString PlaylistWindow::frameActionAt(QPoint pos) const {
+    for (const auto &button : frameButtons)
+        if (button.rect.contains(pos)) return button.action;
+    return {};
+}
+
+void PlaylistWindow::leaveEvent(QEvent *event) {
+    if (!hoveredAction.isEmpty()) {
+        hoveredAction.clear();
+        update();
+    }
+    QWidget::leaveEvent(event);
 }
 
 void PlaylistWindow::drawText(QPainter &painter, const QString &text, int x, int y) {
@@ -1276,6 +1341,31 @@ void PlaylistWindow::mousePressEvent(QMouseEvent *event) {
     int x = event->pos().x();
     int y = event->pos().y();
     int h = height();
+
+    if (playlistSkin) {
+        const auto action = frameActionAt(event->pos());
+        const auto pos = waMouseGlobalPos(event);
+        event->accept();
+        if (action == "PE_ADD") showAddMenu(pos);
+        else if (action == "PE_REM") showRemMenu(pos);
+        else if (action == "PE_SEL") showSelMenu(pos);
+        else if (action == "PE_MISC") showMiscMenu(pos);
+        else if (action == "PE_LIST") showListMenu(pos);
+        else if (event->button() == Qt::RightButton) showContextMenu(pos);
+        else if (action == "CLOSE") {
+            hide();
+            if (mainWindow) mainWindow->notePlaylistClosed();
+        } else if (event->button() == Qt::LeftButton) {
+            resizeEdge = hitTestResize(event->pos());
+            if (resizeEdge == NoEdge) beginWindowDrag(pos);
+            else {
+                isResizing = true;
+                resizeStartPos = pos;
+                resizeStartSize = size();
+            }
+        }
+        return;
+    }
 
     // Shade bar: unshade (w-20) and close (w-11) buttons, drag anywhere else
     if (shadeMode) {
@@ -1445,6 +1535,14 @@ void PlaylistWindow::mouseMoveEvent(QMouseEvent *event) {
         return;
     }
     
+    if (playlistSkin) {
+        const auto action = frameActionAt(event->pos());
+        if (action != hoveredAction) {
+            hoveredAction = action;
+            update();
+        }
+    }
+
     // Update cursor for resize edges
     if (!isDragging && !shadeMode) {
         ResizeEdge edge = hitTestResize(event->pos());
@@ -1492,8 +1590,11 @@ void PlaylistWindow::saveSettings(QSettings &s) {
     s.setValue("x", x());
     s.setValue("y", y());
     s.setValue("snapMode", snapMode);
-    s.setValue("width", width());
-    s.setValue("height", height());
+    const auto classic = playlistSkin ? classicSize : size();
+    s.setValue("width", classic.width());
+    s.setValue("height", classic.height());
+    const auto framed = playlistSkin ? size() : framedSize;
+    if (framed.isValid()) s.setValue("framedSize", framed);
     // Save track list as a proper string list
     s.setValue("trackList", QVariant(tracks));
     QStringList cueStart, cueEnd, cueTitle;
@@ -1519,6 +1620,7 @@ void PlaylistWindow::loadSettings(QSettings &s) {
         QPoint p(s.value("x").toInt(), s.value("y").toInt());
             if (QGuiApplication::screenAt(p)) move(p);  // skip off-screen (e.g. saved under Wayland)
     }
+    framedSize = s.value("framedSize").toSize();
     if (s.contains("width") && s.contains("height")) {
         int w = qMax(minimumWidth(), s.value("width").toInt());
         int h = qMax(minimumHeight(), s.value("height").toInt());
@@ -1748,20 +1850,7 @@ void PlaylistWindow::showRemMenu(QPoint globalPos) {
     else if (selected == crop) cropSelected();
     else if (selected == clear) clearPlaylist();
     else if (selected == removeDead) removeDeadFiles();
-    else if (selected == removeDupes) {
-        // Remove duplicate entries (keep first occurrence)
-        QSet<QString> seen;
-        for (int i = tracks.size() - 1; i >= 0; i--) {
-            if (seen.contains(tracks[i])) {
-                tracks.removeAt(i);
-                if (i < trackDurations.size()) trackDurations.removeAt(i);
-            } else {
-                seen.insert(tracks[i]);
-            }
-        }
-        rebuildListDisplay();
-        updateTotalTimeDisplay();
-    }
+    else if (selected == removeDupes) removeDuplicates();
 }
 
 void PlaylistWindow::showSelMenu(QPoint globalPos) {
@@ -1879,34 +1968,10 @@ void PlaylistWindow::showListMenu(QPoint globalPos) {
     } else if (selected == openPl) {
         QString fileName = QFileDialog::getOpenFileName(this, "Open Playlist", "",
             "Playlist Files (*.m3u *.m3u8 *.pls);;All Files (*)");
-        if (!fileName.isEmpty()) {
-            clearPlaylist();
-            QFile file(fileName);
-            if (file.open(QIODevice::ReadOnly)) {
-                const QUrl base = QUrl::fromLocalFile(QFileInfo(fileName).absolutePath() + QLatin1Char('/'));
-                addPlaylistText(file.readAll(), base);
-                file.close();
-            }
-        }
+        if (!fileName.isEmpty() && !loadPlaylistFile(fileName, true))
+            QMessageBox::warning(this, "Open Playlist", "Cannot read playlist or no playable entries:\n" + fileName);
     } else if (selected == savePl) {
-        QString fileName = QFileDialog::getSaveFileName(this, "Save Playlist", "",
-            "M3U Playlist (*.m3u);;M3U8 Playlist (*.m3u8);;All Files (*)");
-        if (!fileName.isEmpty()) {
-            QFile file(fileName);
-            if (file.open(QIODevice::WriteOnly | QIODevice::Text)) {
-                QTextStream out(&file);
-                out << "#EXTM3U\n";
-                for (int i = 0; i < tracks.size(); i++) {
-                    qint64 durSec = (i < trackDurations.size()) ? trackDurations[i] / 1000 : -1;
-                        QString title = playlistEntryLabel(tracks[i]);
-                    out << "#EXTINF:" << durSec << "," << title << "\n";
-                    out << tracks[i] << "\n";
-                }
-                file.close();
-            } else {
-                QMessageBox::warning(this, "Save Playlist", "Could not save playlist:\n" + file.errorString());
-            }
-        }
+        promptSavePlaylist();
     } else if (selected == genPl) {
         // Show playlist generator dialog
         QDialog dialog(this);

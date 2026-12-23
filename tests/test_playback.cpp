@@ -68,6 +68,183 @@ class TestPlayback : public QObject {
     Q_OBJECT
 
 private slots:
+    void testModernLayout() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QPixmap image(12, 10);
+        image.fill(Qt::red);
+        QVERIFY(image.save(dir.filePath("buttons.png")));
+        QFile root(dir.filePath("SKIN.XML"));
+        QVERIFY(root.open(QFile::WriteOnly));
+        root.write(R"(<WinampAbstractionLayer><include file="parts.xml"/></WinampAbstractionLayer>)");
+        root.close();
+        QFile parts(dir.filePath("parts.xml"));
+        QVERIFY(parts.open(QFile::WriteOnly));
+        parts.write(R"(<elements><bitmap id="custom" file="buttons.png"/></elements>
+            <Wasabi:StandardFrame:NoStatus/>
+            <container id="main">
+              <groupdef id="transport">
+                <button action="PLAY" image="CUSTOM" x="3" y="5"/>
+                <togglebutton id="Shuffle" image="custom" x="23" y="5"/>
+                <slider action="VOLUME" x="1" y="20" w="100" h="12" thumb="custom"/>
+              </groupdef>
+              <groupdef id="LeftDrawer"><slider action="EQ_BAND" param="1" w="10" h="20"/></groupdef>
+              <groupdef id="RightDrawer"><component param="guid:pl" w="36" h="42"/></groupdef>
+              <layout id="normal" w="180" h="60">
+                <group id="transport" x="20" y="10"/>
+                <group id="LeftDrawer" x="8" y="30"/>
+                <group id="RightDrawer" x="140" y="5"/>
+                <component param="guid:avs" x="75" y="1" w="40" h="24"/>
+                <button id="avsToggle" image="custom" x="124" y="5"/>
+              </layout>
+            </container>)");
+        parts.close();
+        QVERIFY(isModernSkinDir(dir.path()));
+        WinampWindow w;
+        QSettings saved(dir.filePath("startup.ini"), QSettings::IniFormat);
+        saved.setValue("WindowState/alwaysOnTop", true);
+        saved.setValue("Playback/eqVisible", true);
+        saved.setValue("Playback/plVisible", true);
+        w.readSettings(saved);
+        QVERIFY(w.isHidden());
+        QVERIFY(w.eqWindow->isHidden());
+        QVERIFY(w.playlistWindow->isHidden());
+        QVERIFY(w.modernSkin.loadSkin(dir.path()));
+        w.isModernSkin = true;
+        w.refreshModernLayout();
+        w.showPlayer();
+        QVERIFY(w.isVisible());
+        QVERIFY(w.eqBtnOn && w.plBtnOn);
+        QVERIFY(w.eqWindow->isHidden());
+        QVERIFY(w.playlistWindow->isHidden());
+        QTest::keyClick(&w, Qt::Key_E, Qt::AltModifier);
+        QCOMPARE(w.modernHit({145, 15}), -1);
+        QVERIFY(w.playlistWindow->isHidden());
+        QTest::keyClick(&w, Qt::Key_E, Qt::AltModifier);
+        QVERIFY(w.modernHit({145, 15}) >= 0);
+        QTest::keyClick(&w, Qt::Key_G, Qt::AltModifier);
+        QVERIFY(!w.modernSkin.layout.leftOpen);
+        QVERIFY(w.eqWindow->isHidden());
+        QCOMPARE(w.size(), QSize(180, 60));
+        QVERIFY(w.modernSkin.layout.hasAvs);
+        QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, QPoint(128, 8));
+        QVERIFY(w.inlineAvs.enabled());
+        QVERIFY(!w.milkdropWindow);
+        QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, QPoint(128, 8));
+        QVERIFY(!w.inlineAvs.enabled());
+        QCOMPARE(w.modernHit({23, 15}), 0);
+        QCOMPARE(w.modernHit({3, 5}), -1);
+        QCOMPARE(w.grab().toImage().pixelColor(25, 18), QColor(Qt::red));
+        const bool initial = w.shuffleOn;
+        QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, QPoint(45, 19));
+        QCOMPARE(w.shuffleOn, !initial);
+        QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, QPoint(120, 36));
+        QCOMPARE(w.getPluginVolume(), 255);
+        QVERIFY(!w.modernSkin.selectLayout("missing"));
+        QCOMPARE(w.modernHit({23, 15}), 0);
+        QVERIFY(parts.open(QFile::WriteOnly | QFile::Truncate));
+        parts.write(R"(<elements><bitmap id="custom" file="buttons.png"/></elements>)");
+        parts.close();
+        w.isModernSkin = false;
+        w.modernSkin = ModernSkinEngine();
+        w.syncStandalonePanels();
+        QVERIFY(w.eqWindow->isVisible());
+        QVERIFY(w.playlistWindow->isVisible());
+        ModernSkinEngine incomplete;
+        QVERIFY(!incomplete.loadSkin(dir.path()));
+
+        QVERIFY(parts.open(QFile::WriteOnly | QFile::Truncate));
+        parts.write(R"(<elements><bitmap id="p" file="buttons.png"/></elements>
+            <container id="main"><layout id="normal" w="180" h="60">
+            <include file="controls.xml"/></layout></container>)");
+        parts.close();
+        QFile controls(dir.filePath("controls.xml"));
+        QVERIFY(controls.open(QIODevice::WriteOnly));
+        controls.write(R"(<button action="PLAY" image="p" x="3" y="5"/>
+            <component param="guid:pl" x="30" y="5" w="60" h="42"/>)");
+        controls.close();
+        QVERIFY(w.modernSkin.loadSkin(dir.path()));
+        w.isModernSkin = true;
+        w.refreshModernLayout();
+        QVERIFY(w.modernHit({35, 10}) >= 0);
+        w.togglePanel(false);
+        QCOMPARE(w.modernHit({35, 10}), -1);
+        QVERIFY(w.playlistWindow->isHidden());
+    }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    void testInlineAvsAudio() {
+        if (!QFileInfo(QCoreApplication::applicationDirPath() + "/avs/winamp-avs").isExecutable())
+            QSKIP("Optional AVS helper is not installed");
+        QWidget parent;
+        InlineAvs avs(&parent);
+        avs.setEnabled(true);
+        QAudioFormat format;
+        format.setSampleRate(44100);
+        format.setChannelCount(1);
+        format.setSampleFormat(QAudioFormat::Int16);
+        QAudioBuffer tone(1024, format);
+        auto *pcm = tone.data<qint16>();
+        for (int i = 0; i < tone.frameCount(); ++i)
+            pcm[i] = qint16(20000 * std::sin(i * 0.05));
+        QTimer timer;
+        connect(&timer, &QTimer::timeout, &parent, [&]() { avs.feed(tone); });
+        timer.start(32);
+        QTRY_VERIFY_WITH_TIMEOUT(!avs.frame().isNull(), 3000);
+        QCOMPARE(avs.frame().size(), QSize(Avs::width, Avs::height));
+        const QImage first = avs.frame().copy();
+        QTRY_VERIFY_WITH_TIMEOUT(avs.frame() != first && !avs.frame().isNull(), 3000);
+        avs.nextPreset();
+        QVERIFY(avs.frame().isNull());
+        QTRY_VERIFY_WITH_TIMEOUT(!avs.frame().isNull(), 3000);
+        avs.setEnabled(false);
+        QVERIFY(avs.frame().isNull());
+    }
+#endif
+
+    void testClassicMeterReset() {
+        WinampWindow w;
+        w.vuData[0] = w.vuData[1] = 0.8f;
+        w.oscData[1] = 0.5f;
+        w.spectrumData[3] = 1.f;
+        w.saBarHeight[3] = w.saPeakHeight[3] = 15;
+        w.saBarFalloffAccum[3] = w.saPeakVel[3] = 0.5f;
+        w.nextPlayer->playbackStateChanged(QMediaPlayer::StoppedState);
+        QCOMPARE(w.vuData[0], 0.8f);
+        w.player->playbackStateChanged(QMediaPlayer::StoppedState);
+        QCOMPARE(w.vuData[0], 0.f);
+        QCOMPARE(w.vuData[1], 0.f);
+        QCOMPARE(w.oscData[1], 0.f);
+        QCOMPARE(w.spectrumData[3], 0.f);
+        QCOMPARE(w.saBarHeight[3], 0);
+        QCOMPARE(w.saPeakHeight[3], 0);
+        QCOMPARE(w.saBarFalloffAccum[3], 0.f);
+        QCOMPARE(w.saPeakVel[3], 0.f);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        QAudioFormat format;
+        format.setSampleRate(44100);
+        format.setChannelCount(1);
+        format.setSampleFormat(QAudioFormat::Float);
+        QAudioBuffer late(512, format);
+        std::fill_n(late.data<float>(), 512, 0.5f);
+        if (w.eqWindow->isEnabled()) w.eqWindow->tryToggleEnabled();
+        w.balance = 0;
+        w.processAudioBuffer(late);
+        QCOMPARE(w.vuData[0], 0.f);
+        QCOMPARE(w.oscData[1], 0.f);
+#endif
+    }
+
+    void testEditedSuccessor();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    void testCueTransitions();
+    void testAbandonedFade();
+#endif
+    void testTerminalSpectrum();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    void testSurroundSinkReuse();
+    void testIntegerMeterScaling();
+#endif
     void testGaplessSwapFollowsActivePlayer();
     void testGaplessClearsStaleSuccessor();
     void testSettingsWrite();
@@ -85,6 +262,239 @@ private slots:
     void testVideoFrameSpritesAndFallback();
     void testVideoStaysAttachedWhenAlwaysOnTop();
 };
+
+static void writeSilence(const QString &path, int seconds) {
+    QFile f(path);
+    QVERIFY(f.open(QIODevice::WriteOnly));
+    // Mono, 8 kHz, 16-bit PCM silence.
+    QDataStream out(&f);
+    out.setByteOrder(QDataStream::LittleEndian);
+    out.writeRawData("RIFF", 4);
+    out << quint32(36 + seconds * 16000);
+    out.writeRawData("WAVEfmt ", 8);
+    out << quint32(16) << quint16(1) << quint16(1) << quint32(8000)
+        << quint32(16000) << quint16(2) << quint16(16);
+    out.writeRawData("data", 4);
+    out << quint32(seconds * 16000);
+    f.write(QByteArray(seconds * 16000, 0));
+}
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+void TestPlayback::testCueTransitions() {
+    QTemporaryDir dir;
+    const auto song = dir.filePath("album.wav");
+    const auto other = dir.filePath("other.wav");
+    writeSilence(song, 16);
+    writeSilence(other, 16);
+    QFile sheet(dir.filePath("album.cue"));
+    QVERIFY(sheet.open(QIODevice::WriteOnly));
+    sheet.write("FILE \"album.wav\" WAVE\n TRACK 01 AUDIO\n INDEX 01 00:00:00\n"
+                " TRACK 02 AUDIO\n INDEX 01 00:04:00\n TRACK 03 AUDIO\n INDEX 01 00:08:00\n");
+    sheet.close();
+    WinampWindow w;
+    auto *pl = w.playlistWindow;
+    pl->clearPlaylist();
+    w.shuffleOn = w.repeatOn = w.crossfadeOn = false;
+    w.setPluginVolume(0);
+    QVERIFY(w.openCueSheet(sheet.fileName()));
+    pl->setCurrentTrackIndex(1);
+    w.playTrack(song);
+    QTRY_VERIFY(w.player->position() > 4000 && w.player->position() < 6000);
+    QCOMPARE(w.trackLengthMs(), qint64(4000));
+#if defined(QT_DBUS_LIB)
+    QCOMPARE(w.mprisPlayer->metadata().value("mpris:length").toLongLong(), qint64(4000000));
+    w.mprisPlayer->Seek(-5000000);
+    QVERIFY(w.player->position() >= 4000);
+#endif
+    w.stopPlayback();
+    w.playOrResume();
+    QTRY_VERIFY(w.player->position() > 4000 && w.player->position() < 6000);
+    w.stopAfterCurrent = true;
+    w.player->setPosition(8050);
+    QTRY_VERIFY(!w.stopAfterCurrent);
+    QCOMPARE(pl->playingTrackIndex(), 1);
+    QCOMPARE(w.player->playbackState(), QMediaPlayer::StoppedState);
+
+    w.playOrResume();
+    w.setPluginVolume(100);
+    w.fadeOnStopPause = true;
+    w.fadeThenExecute([&] { w.stopPlayback(); });
+    w.playFile(other);
+    QVERIFY(!w.pendingFade);
+    QTRY_COMPARE(w.trackLengthMs(), qint64(16000));
+    QTRY_VERIFY(w.player->position() > 250);
+    QCOMPARE(w.activeCueStartMs, qint64(0));
+    QCOMPARE(w.activeCueEndMs, qint64(-1));
+    pl->queueTrack(2);
+    w.playNext();
+    QCOMPARE(pl->playingTrackIndex(), 2);
+    QCOMPARE(pl->queuedTrack(), -1);
+
+    w.continuePlaybackOnStartup = true;
+    w.setPluginVolume(0);
+    QSettings settings(dir.filePath("resume.ini"), QSettings::IniFormat);
+    w.writeSettings(settings);
+    w.stopPlayback();
+    for (int restart = 0; restart < 2; ++restart) {
+        WinampWindow restored;
+        restored.playlistWindow->clearPlaylist();
+        restored.readSettings(settings);
+        QCOMPARE(restored.playlistWindow->trackCount(), 3);
+        QCOMPARE(restored.playlistWindow->playingTrackIndex(), 2);
+        QCOMPARE(restored.activeCueStartMs, qint64(8000));
+        restored.writeSettings(settings);
+    }
+}
+
+void TestPlayback::testAbandonedFade() {
+    QTemporaryDir dir;
+    writeSilence(dir.filePath("a.wav"), 16);
+    writeSilence(dir.filePath("b.wav"), 16);
+    WinampWindow w;
+    w.setPluginVolume(0);
+    w.shuffleOn = w.repeatOn = w.stopAfterCurrent = false;
+    auto *pl = w.playlistWindow;
+    pl->clearPlaylist();
+    pl->addFolderAsync(dir.path(), true);
+    w.stopPlayback();
+    QTRY_COMPARE(pl->trackCount(), 2);
+    QCOMPARE(w.player->playbackState(), QMediaPlayer::StoppedState);
+    w.crossfadeOn = true;
+    w.crossfadeSeconds = 5;
+    pl->setCurrentTrackIndex(0);
+    w.playTrack(pl->trackAt(0));
+    QTRY_VERIFY(w.player->isSeekable() && w.nextPlayer->isSeekable());
+    w.seekTrackMs(12000);
+    QTRY_VERIFY(w.crossfadeActive && w.nextPlayer->position() > 200);
+    w.player->pause();
+    QCOMPARE(w.nextPlayer->playbackState(), QMediaPlayer::PausedState);
+    QVERIFY(w.nextPlayer->position() > 0);
+    w.playOrResume();
+    w.seekTrackMs(1000);
+    QTRY_VERIFY(!w.crossfadeActive);
+    QCOMPARE(w.nextPlayer->position(), qint64(0));
+}
+#endif
+
+void TestPlayback::testEditedSuccessor() {
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const auto a = dir.filePath("a.wav");
+    const auto b = dir.filePath("b.wav");
+    const auto c = dir.filePath("c.wav");
+    for (const auto &path : {a, b, c}) writeSilence(path, 1);
+    WinampWindow w;
+    w.shuffleOn = w.repeatOn = w.stopAfterCurrent = false;
+    auto *pl = w.playlistWindow;
+    pl->clearPlaylist();
+    pl->addTrack(a);
+    pl->addTrack(b);
+    pl->setCurrentTrackIndex(0);
+    pl->notePlayingTrack(a);
+    w.currentFile = a;
+    w.preloadNextTrack();
+    QVERIFY(w.preloadMatches(w.successorIndex()));
+    pl->clearPlaylist();
+    pl->addTrack(a);
+    pl->addTrack(c);
+    pl->setCurrentTrackIndex(1);
+    QCOMPARE(w.successorIndex(), 1);
+    QVERIFY(!w.preloadMatches(w.successorIndex()));
+    auto *original = w.player;
+    w.handleActiveMediaStatus(original, QMediaPlayer::EndOfMedia);
+    QCOMPARE(w.player, original);
+    QCOMPARE(w.currentFile, c);
+    QCOMPARE(waSource(w.player), QUrl::fromLocalFile(c));
+    QCOMPARE(pl->playingTrackIndex(), 1);
+    QVERIFY(waSource(w.nextPlayer).isEmpty());
+
+    w.repeatOn = true;
+    w.preloadNextTrack();
+    QCOMPARE(w.successorIndex(), 0);
+    QVERIFY(w.preloadMatches(0));
+    pl->clearPlaylist();
+    w.handleActiveMediaStatus(original, QMediaPlayer::EndOfMedia);
+    QCOMPARE(w.player, original);
+    QVERIFY(waSource(w.nextPlayer).isEmpty());
+}
+
+void TestPlayback::testTerminalSpectrum() {
+    WinampWindow w;
+    for (int band = 0; band < 19; ++band)
+        w.spectrumData[band] = float(band + 1) / 19;
+    QSet<int> seen;
+    for (int col = 0; col < 56; ++col) {
+        const float level = w.tuiSpectrum(col, 56);
+        QVERIFY(level > 0);
+        seen.insert(qRound(level * 19));
+    }
+    QCOMPARE(seen.size(), 19);
+    QCOMPARE(w.tuiSpectrum(55, 56), 1.f);
+}
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+void TestPlayback::testSurroundSinkReuse() {
+    WinampWindow w;
+    w.balance = 40;
+    w.setPluginVolume(0);
+    QAudioFormat format;
+    format.setSampleRate(48000);
+    format.setSampleFormat(QAudioFormat::Float);
+    auto feed = [&](int channels) {
+        format.setChannelCount(channels);
+        QAudioBuffer block(512, format);
+        std::fill_n(block.data<float>(), block.sampleCount(), 0.f);
+        w.processAudioBuffer(block);
+    };
+    feed(6);
+    QPointer<QAudioSink> stereo = w.audioSink;
+    QVERIFY(stereo);
+    QCOMPARE(w.eqChannels, 2);
+    feed(6);
+    feed(8);
+    feed(2);
+    QVERIFY(stereo && stereo.data() == w.audioSink);
+    feed(1);
+    QVERIFY(!stereo);
+    QCOMPARE(w.eqChannels, 1);
+    for (auto type : {QAudioFormat::Int32, QAudioFormat::UInt8}) {
+        format.setSampleFormat(type);
+        QAudioBuffer input(512, format);
+        if (type == QAudioFormat::Int32)
+            std::fill_n(input.data<qint32>(), 512, 1073741824);
+        else
+            std::fill_n(input.data<quint8>(), 512, 192);
+        if (w.eqWindow->isEnabled()) w.eqWindow->tryToggleEnabled();
+        w.processAudioBuffer(input);
+        QVERIFY(qAbs(w.eqDspFloatBuf[0] - 0.5f) < 0.01f);
+    }
+}
+
+void TestPlayback::testIntegerMeterScaling() {
+    WinampWindow w;
+    QAudioFormat format;
+    format.setSampleRate(44100);
+    format.setChannelCount(1);
+    format.setSampleFormat(QAudioFormat::Int16);
+    QAudioBuffer ints(512, format);
+    format.setSampleFormat(QAudioFormat::Float);
+    QAudioBuffer floats(512, format);
+    for (int i = 0; i < 512; ++i) {
+        ints.data<qint16>()[i] = i % 4 < 2 ? 16384 : -16384;
+        floats.data<float>()[i] = i % 4 < 2 ? .5f : -.5f;
+    }
+    w.updateMeters(ints, 1, 512);
+    QCOMPARE(w.oscData[0], .5f);
+    QCOMPARE(w.oscData[2], -.5f);
+    const float level = w.vuData[0];
+    // Four samples per period place the tone at FFT bin 128 (101..136).
+    const float peak = w.spectrumData[13];
+    QVERIFY(peak > 0);
+    w.updateMeters(floats, 1, 512);
+    QCOMPARE(w.vuData[0], level);
+    QCOMPARE(w.spectrumData[13], peak);
+}
+#endif
 
 void TestPlayback::testGaplessSwapFollowsActivePlayer() {
     WinampWindow window;
@@ -512,15 +922,14 @@ void TestPlayback::testVideoWindowMenuState() {
 }
 
 void TestPlayback::testVideoFrameSpritesAndFallback() {
-    const QString root = QString::fromUtf8(QT_TESTCASE_SOURCEDIR);
-    QPixmap video(root + QStringLiteral("/skins/default/video.bmp"));
-    QVERIFY2(!video.isNull(), qPrintable(root));
+    QPixmap video(QFINDTESTDATA("../skins/default/video.bmp"));
+    QVERIFY(!video.isNull());
     QVERIFY(VideoBmpLayout::fits(video.size()));
     QCOMPARE(video.size(), QSize(234, 119));
     QCOMPARE(resolveVideoFrame(true, true), VideoFrameKind::VideoBmp);
     QCOMPARE(resolveVideoFrame(false, true), VideoFrameKind::Pledit);
     QCOMPARE(resolveVideoFrame(false, false), VideoFrameKind::None);
-    QPixmap pledit(root + QStringLiteral("/skins/default/Pledit.bmp"));
+    QPixmap pledit(QFINDTESTDATA("../skins/default/Pledit.bmp"));
     QVERIFY(!pledit.isNull());
     QVERIFY(!VideoBmpLayout::fits(QSize()));
 }
@@ -529,17 +938,23 @@ void TestPlayback::testVideoStaysAttachedWhenAlwaysOnTop() {
     WinampWindow window;
     window.videoWindow->show();
     QVERIFY(window.videoWindow->windowHandle());
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QObject *before = window.player->videoOutput();
     QVERIFY(before);
     QCOMPARE(before, static_cast<QObject *>(window.videoWindow->getVideoWidget()));
+#endif
     QMenu *menu = window.videoWindow->createContextMenu();
     QAction *top = findVideoAction(menu, QStringLiteral("Always on top"));
     QVERIFY(top);
     top->trigger();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QCOMPARE(window.player->videoOutput(), before);
+#endif
     QVERIFY(window.videoWindow->alwaysOnTop());
     top->trigger();
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     QCOMPARE(window.player->videoOutput(), before);
+#endif
     QVERIFY(!window.videoWindow->alwaysOnTop());
     menu->deleteLater();
 }

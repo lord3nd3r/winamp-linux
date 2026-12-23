@@ -519,12 +519,16 @@ int main(int argc, char *argv[]) {
                     w.getPlayer()->pause();
             });
         } else if (arg == "-stop" || arg == "--stop") {
-            QTimer::singleShot(100, &w, [&w]() { w.getPlayer()->stop(); });
+            QTimer::singleShot(100, &w, [&w]() { w.stopPlayback(); });
         } else if (arg.startsWith("-")) {
             // Unknown flag — ignore
         } else {
-            // Treat as file or directory path
-            QFileInfo fi(arg);
+            const QUrl url(arg);
+            if (!url.scheme().isEmpty() && isRemoteMediaLocation(arg)) {
+                filesToPlay << arg;
+                continue;
+            }
+            QFileInfo fi(url.isLocalFile() ? url.toLocalFile() : arg);
             if (fi.isDir()) {
                 dirsToPlay << fi.absoluteFilePath();
             } else if (fi.exists()) {
@@ -541,15 +545,25 @@ int main(int argc, char *argv[]) {
             pl->addFolderAsync(dir, !enqueueMode && filesToPlay.isEmpty() && (dir == dirsToPlay.first()));
         }
         
-        // Enqueue regular files
+        const int first = pl->trackCount();
         for (const QString &f : filesToPlay) {
+            if (!isRemoteMediaLocation(f)) {
+                if (isPlaylistPath(f)) {
+                    pl->loadPlaylistFile(f, false);
+                    continue;
+                }
+                const QString cue = isCuePath(f) ? f : matchingCueForAudio(f);
+                if (!cue.isEmpty()) {
+                    CueSheet sheet;
+                    if (loadCueSheetFile(cue, &sheet) && pl->addCueTracks(sheet) > 0) continue;
+                    if (isCuePath(f)) continue;
+                }
+            }
             pl->addTrack(f);
         }
-        
-        // Auto-play first file unless in enqueue mode
-        if (!enqueueMode && !filesToPlay.isEmpty() && pl->trackCount() > 0) {
-            pl->setCurrentTrackIndex(0);
-            w.playTrack(pl->trackAt(0));
+        if (!enqueueMode && pl->trackCount() > first) {
+            pl->setCurrentTrackIndex(first);
+            w.playTrack(pl->trackAt(first));
         }
     }
     
@@ -569,7 +583,7 @@ int main(int argc, char *argv[]) {
         return app.exec();
     }
 
-    w.show();
+    w.showPlayer();
     return app.exec();
 }
 
