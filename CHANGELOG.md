@@ -8,6 +8,10 @@ Release package text that only repeats the distro matrix is summarized, not copi
 
 ## [1.5.2] - 2026-12-22
 
+### Added
+
+- Optional [Now Playing 2.1](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/now_playing.py) download for NUchat and HexChat. Use `/winamp preview` to see the current track privately or `/winamp` to share it.
+
 ### Fixed
 
 - The Diablo II EQ button now opens and closes the panel and lights up when it is visible. Closing the standalone equalizer clears the player's EQ indicator.

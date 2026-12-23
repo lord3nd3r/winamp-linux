@@ -72,6 +72,17 @@ Matching `.tar.gz` files (and the AppImage `.zsync`) sit on the same release. No
 
 Arch needs Extra’s **`projectm` 3.1.12**, which the package depends on. Do not swap in `libprojectm` 4.x.
 
+## Now Playing for IRC
+
+[Download now_playing.py 2.1](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/now_playing.py) to share the current track and playback progress. The script reads Winamp over MPRIS on Linux. Load it in your IRC client and keep Winamp running in the same desktop session.
+
+- **NUchat** — Choose **Scripts → Load Script** and select `now_playing.py`. For automatic loading, copy it to `~/.config/NUchat/scripts/`.
+- **HexChat** — Enable the Python 3 plugin, copy the file to `~/.config/hexchat/addons/` and restart HexChat.
+
+Use `/winamp preview` to check the result privately. Use `/winamp` to send it to the current channel or query. `/np list` shows detected players.
+
+[Source, license and more commands](https://github.com/lord3nd3r/irc-now-playing/tree/43454964ca2f45ee76c734a0303751b2a9d9b061)
+
 ## 🦙 Skins
 
 <p align="center">
