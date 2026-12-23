@@ -53,6 +53,7 @@ flowchart TB
 | Visualization | `src/milkdrop.h` | projectM GL window |
 | Media library | `src/media_library.h` | Filesystem browser |
 | MPRIS2 | `src/mpris2_adaptors.h` | D-Bus root and player adaptors |
+| Inline AVS | `src/inline_avs.h`, `src/avs_protocol.h`, `src/avs_helper.cpp` | A separate 32-bit helper renders frames from the Qt 6.8+ audio tap. The player falls back to the spectrum when the helper is absent. |
 | Modern skins | `src/modern_skin.h`, `src/modern_layout.h`, `src/modern_player.cpp` | Reads XML fragments and sprites, expands groups into a shared list of rectangles for painting and input, and maps actions to native player controls |
 | Qt compat | `src/compat.h` | Qt 5 / Qt 6 shims |
 | Constants | `src/constants.h` | Layout tables, vis colors, built-in EQ presets |
@@ -82,17 +83,21 @@ The public API is in [PLUGIN_DEVELOPMENT.md](../PLUGIN_DEVELOPMENT.md).
 
 Child windows snap within a pixel threshold of the main window edges on X11 and XWayland. A playlist beside the main window keeps its vertical offset. Dragging the main window repositions snapped children (`followMain` / `checkSnap`). Native Wayland (`QT_QPA_PLATFORM=wayland`) does not dock them, because `move()` is ignored there. Snap state is stored with window geometry in `winamp.conf`.
 
+## Playlist persistence
+
+The player saves the active row, file path and CUE start and end times. Startup checks the restored row against those values before resuming. M3U exports use a `#WINAMP-CUE:startMs,endMs,base64Title` comment before each affected path. The title uses UTF-8 and an end of `-1` means the end of the file. Other readers can skip the comment.
+
 ## Command line
 
 ```text
-winamp [options] [files-or-directories...]
+winamp [options] [files-directories-or-URLs...]
 ```
 
 | Argument | Behavior |
 |----------|----------|
 | `-h` / `--help` | Print usage and exit |
-| `--version` | Print `Winamp 1.5.0` and exit |
-| *file* | Add to playlist; plays the first file unless `-enqueue` |
+| `--version` | Print `Winamp 1.5.1` and exit |
+| *file* or *URL* | Append to the playlist and play the first new row unless `--enqueue` is set |
 | *directory* | Scan and add the folder asynchronously |
 | `-enqueue` / `--enqueue` | Add only; do not auto-start playback |
 | `-play` / `--play` | Prefer play after enqueue (default for files) |

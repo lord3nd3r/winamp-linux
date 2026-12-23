@@ -6,6 +6,27 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries come from the published GitHub release notes and the commits between tags.
 Release package text that only repeats the distro matrix is summarized, not copied in full.
 
+## [1.5.1] - 2026-12-22
+
+### Added
+
+- Experimental Winamp 5 XML skins. Open **Preferences → Skins → Modern Skins** to select a .wal archive or a folder containing skin.xml. HeadAMP supports embedded panels, and Diablo II: Resurrected uses its own standalone playlist frame and buttons.
+- Optional inline AVS for HeadAMP on Qt 6.8+ with the separately built x86 helper. The yellow star toggles the visualization. Click the display to cycle through presets.
+- Queue songs from Jump to File (J) without interrupting playback. Songs play in the order you queue them.
+
+### Fixed
+
+- CUE tracks start at the selected index even during rapid switches and after Stop → Play. Resume restores the correct row without duplicating the album. Stop After Current respects track boundaries.
+- MPRIS, terminal and Python controls use the selected track’s time range. Opening another file clears the previous CUE range.
+- Cancelling a crossfade resets the next song. A delayed fade can no longer stop a newly selected song. Classic meters clear on pause and stop.
+- Audio processing handles 8-bit and 32-bit integer PCM and preserves sample order when the output device accepts partial writes.
+- Failed playlist imports preserve the current list. Saves use atomic replacement. M3U and M3U8 files preserve CUE offsets in a #WINAMP-CUE comment that other players may ignore.
+- Clearing a pending folder scan prevents stale additions. Command-line playback starts at the first newly added item and accepts stream URLs, playlists and cue sheets.
+
+### Compatibility
+
+- MAKI scripts are unsupported. The optional AVS helper is built separately from the release packages. The Qt 6.2 AppImage supports playback and skin layouts without the Qt 6.8 audio tap.
+
 ## [1.5.0] - 2026-12-06
 
 ### Added
@@ -217,6 +238,7 @@ First beta. Pre-release. Packages: `.deb` (Debian / Ubuntu / Mint), `.rpm` (Fedo
 - Some plugins are not ported.
 - A Windows build was planned via CI and is not part of this release.
 
+[1.5.1]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.3.1...v1.4.0
 [1.3.1]: https://github.com/lord3nd3r/winamp-linux/compare/v1.3.0...v1.3.1

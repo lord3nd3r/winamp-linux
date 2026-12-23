@@ -281,6 +281,8 @@ static void writeSilence(const QString &path, int seconds) {
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 void TestPlayback::testCueTransitions() {
+    if (QMediaDevices::defaultAudioOutput().isNull())
+        QSKIP("Requires an audio output device");
     QTemporaryDir dir;
     const auto song = dir.filePath("album.wav");
     const auto other = dir.filePath("other.wav");
@@ -347,6 +349,8 @@ void TestPlayback::testCueTransitions() {
 }
 
 void TestPlayback::testAbandonedFade() {
+    if (QMediaDevices::defaultAudioOutput().isNull())
+        QSKIP("Requires an audio output device");
     QTemporaryDir dir;
     writeSilence(dir.filePath("a.wav"), 16);
     writeSilence(dir.filePath("b.wav"), 16);
@@ -434,6 +438,8 @@ void TestPlayback::testTerminalSpectrum() {
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
 void TestPlayback::testSurroundSinkReuse() {
+    if (QMediaDevices::defaultAudioOutput().isNull())
+        QSKIP("Requires an audio output device");
     WinampWindow w;
     w.balance = 40;
     w.setPluginVolume(0);
