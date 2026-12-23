@@ -246,7 +246,7 @@ First beta. Pre-release. Packages: `.deb` (Debian / Ubuntu / Mint), `.rpm` (Fedo
 - Some plugins are not ported.
 - A Windows build was planned via CI and is not part of this release.
 
-[1.5.2]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.1...f41cbca7c25ac13022e56b9bdf604998ac7c67bb
+[1.5.2]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.3.1...v1.4.0
