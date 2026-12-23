@@ -196,7 +196,7 @@ void WinampWindow::modernAction(SkinControl c, QPoint pos) {
     else if (a == "MENU" && c.get("param") == "presets") eqWindow->showPresetsMenu(mapToGlobal(pos));
     else if (a == "RESET") {
         for (int i = 0; i <= 10; ++i) eqWindow->setSliderValue(i, 31);
-    } else if (a == "SWITCH" || (a == "EQ" && !c.get("param").isEmpty())) {
+    } else if (a == "SWITCH") {
         if (modernSkin.selectLayout(c.get("param"))) refreshModernLayout();
     } else if (a == "HIDE") {
         (c.drawer == "leftdrawer" ? layout.leftOpen : layout.rightOpen) = false;
@@ -284,10 +284,14 @@ void WinampWindow::paintModern(QPainter &p) {
         } else {
             const bool active = (a == "SHUFFLE" && shuffleOn) || (a == "REPEAT" && repeatOn) ||
                 (a == "EQ_TOGGLE" && eqWindow->isEnabled()) || (a == "EQ_AUTO" && eqWindow->isAutoEnabled()) ||
-                (a == "PL" && plBtnOn);
+                (a == "EQ" && (layout.hasEq ? layout.leftOpen : eqBtnOn)) ||
+                (a == "PL" && (layout.hasPlaylist ? layout.rightOpen : plBtnOn));
             QString key = i == modernPressed ? "downimage" : i == modernHovered ? "hoverimage" : "";
             auto pix = modernSkin.getBitmap(c.get(key));
             if (pix.isNull() && active) pix = modernSkin.getBitmap(c.get("activeimage"));
+            // Diablo II normally swaps the panel artwork from a skin script.
+            if (pix.isNull() && active && a == "EQ" && c.get("image").toLower() == "eq.off")
+                pix = modernSkin.getBitmap("eq.on");
             if (pix.isNull()) pix = modernSkin.getBitmap(c.get("image"));
             if (pix.isNull()) continue;
             if (c.id() == "seekbar" || c.id() == "volbar") {

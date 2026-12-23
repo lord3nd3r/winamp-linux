@@ -4,6 +4,7 @@
 #include <QDir>
 #include <QFile>
 #include <QSettings>
+#include <QScopedValueRollback>
 #include <QTemporaryDir>
 #include <QUrl>
 #include <memory>
@@ -210,6 +211,99 @@ private slots:
         QVERIFY(avs.frame().isNull());
     }
 #endif
+
+    void testEqClassicControls() {
+        WinampWindow w;
+        auto &sheet = WinampBitmaps::instance().eqmain;
+        QScopedValueRollback<QPixmap> restore(sheet, QPixmap(275, 315));
+        sheet.fill(Qt::black);
+        QPainter painter(&sheet);
+        painter.fillRect(0, 164, 11, 11, Qt::yellow);
+        painter.end();
+        w.eqBtnOn = true;
+        w.eqWindow->show();
+        for (int y : {43, 95}) {
+            QTest::mouseClick(w.eqWindow, Qt::LeftButton, Qt::NoModifier, QPoint(84, y));
+            QCOMPARE(w.eqWindow->getBandValue(0), y == 43 ? 63 : 0);
+            QCOMPARE(w.eqWindow->grab().toImage().pixelColor(84, y), QColor(Qt::yellow));
+        }
+        QTest::mouseClick(w.eqWindow, Qt::LeftButton, Qt::NoModifier, QPoint(268, 7));
+        QVERIFY(!w.eqBtnOn);
+        QVERIFY(w.eqWindow->isHidden());
+    }
+
+    void testEqButtonStates() {
+        QTemporaryDir dir;
+        QVERIFY(dir.isValid());
+        QPixmap icon(12, 10);
+        icon.fill(Qt::red);
+        QVERIFY(icon.save(dir.filePath("off.png")));
+        icon.fill(Qt::green);
+        QVERIFY(icon.save(dir.filePath("on.png")));
+        QFile root(dir.filePath("skin.xml"));
+        QVERIFY(root.open(QFile::WriteOnly));
+        root.write(R"(<WinampAbstractionLayer>
+            <elements><bitmap id="eq.off" file="off.png"/><bitmap id="eq.on" file="on.png"/></elements>
+            <container id="main">
+              <groupdef id="player">
+                <button action="PLAY" image="eq.off"/>
+                <button id="eqToggle" action="SWITCH" param="normal" image="eq.off" x="20"/>
+              </groupdef>
+              <layout id="normal" w="120" h="60">
+                <group id="player" w="120" h="20"/>
+                <button action="EQ_TOGGLE" image="eq.off" activeImage="eq.on" x="20" y="30"/>
+                <button action="EQ_AUTO" image="eq.off" activeImage="eq.on" x="40" y="30"/>
+                <button id="eqclose" action="SWITCH" param="closed" image="eq.off" x="60" y="30"/>
+                <slider action="EQ_BAND" param="1" x="90" w="10" h="20"/>
+              </layout>
+              <layout id="closed" w="120" h="20"><group id="player" w="120" h="20"/></layout>
+            </container></WinampAbstractionLayer>)");
+        root.close();
+        WinampWindow w;
+        QVERIFY(w.modernSkin.loadSkin(dir.path()));
+        w.isModernSkin = true;
+        w.eqBtnOn = false;
+        w.refreshModernLayout();
+        w.showPlayer();
+        auto click = [&](QPoint p) { QTest::mouseClick(&w, Qt::LeftButton, Qt::NoModifier, p); };
+        auto color = [&](QPoint p) { return w.grab().toImage().pixelColor(p); };
+        const QPoint panel(25, 5), power(25, 35), automatic(45, 35);
+        QCOMPARE(color(panel), QColor(Qt::green));
+        click(panel);
+        QCOMPARE(w.height(), 20);
+        QCOMPARE(color(panel), QColor(Qt::red));
+        click(panel);
+        QCOMPARE(w.height(), 60);
+        QCOMPARE(color(panel), QColor(Qt::green));
+        const bool initiallyOn = w.eqWindow->isEnabled();
+        const bool wasAuto = w.eqWindow->isAutoEnabled();
+        click(automatic);
+        QCOMPARE(color(automatic), QColor(wasAuto ? Qt::red : Qt::green));
+        QCOMPARE(w.eqWindow->isEnabled(), initiallyOn);
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+        w.balance = 0;
+        w.setPluginVolume(0);
+        w.eqWindow->setSliderValue(1, 63);
+        for (bool on : {!initiallyOn, initiallyOn}) {
+            click(power);
+            QCOMPARE(color(power), QColor(on ? Qt::green : Qt::red));
+            QCOMPARE(w.eqWindow->getBandGainDb(0), on ? 12.f : 0.f);
+            QCOMPARE(color(panel), QColor(Qt::green));
+            if (!QMediaDevices::defaultAudioOutput().isNull()) {
+                QAudioFormat fmt;
+                fmt.setSampleRate(48000);
+                fmt.setChannelCount(2);
+                fmt.setSampleFormat(QAudioFormat::Float);
+                QAudioBuffer block(512, fmt);
+                std::fill_n(block.data<float>(), block.sampleCount(), 0.f);
+                w.processAudioBuffer(block);
+                QCOMPARE(w.eqDspActive, on);
+            }
+        }
+#else
+        QCOMPARE(color(power), QColor(Qt::red));
+#endif
+    }
 
     void testClassicMeterReset() {
         WinampWindow w;

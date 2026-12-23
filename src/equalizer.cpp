@@ -335,7 +335,7 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
         // Build spline keys for 10-band EQ (Windows: lines 207-213)
         float keys[12];
         for (int i = 0; i < 10; i++)
-            keys[i + 1] = eqValues[i] * 19.0f / 64.0f;
+            keys[i + 1] = (63 - eqValues[i]) * 19.0f / 64.0f;
         keys[0] = keys[1];    // Duplicate first for smooth edge
         keys[11] = keys[10];  // Duplicate last for smooth edge
         
@@ -387,8 +387,8 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
         int pos = (which == 0) ? preampValue : eqValues[which - 1];
         
         // Groove background: 28 images (14 per row)
-        // n = (pos * 28) / 64, clamped to 0-27
-        int n = (pos * 27) / 63;
+        // The sprite runs from top to bottom, gain runs from cut to boost.
+        int n = ((63 - pos) * 27) / 63;
         if (n > 27) n = 27;
         if (n < 0) n = 0;
         
@@ -403,7 +403,7 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
         p.drawPixmap(destX, 38, bmp.eqmain, grooveSrcX, grooveSrcY, 14, 63);
         
         // Slider thumb (knob): 11x11 at src(0,164) unpressed
-        int thumbY = 38 + 63 - 12 - ((63 - pos) * 52) / 64;
+        int thumbY = 38 + qRound((63 - pos) * 52.0 / 63);
         p.drawPixmap(destX + 1, thumbY, bmp.eqmain, 0, 164, 11, 11);
     }
     
@@ -602,6 +602,11 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
         p.drawText(cx + 104, cy + 72, "-12");
     }
     
+    void EqualizerWindow::closeEvent(QCloseEvent *event) {
+        if (mainWindow) mainWindow->noteEqualizerClosed();
+        QWidget::closeEvent(event);
+    }
+
     void EqualizerWindow::mousePressEvent(QMouseEvent *event) {
         int x = event->pos().x();
         int y = event->pos().y();
@@ -611,7 +616,7 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
             int tbH = 18;
             // Titlebar
             if (y < tbH) {
-                if (x >= width() - 18) { hide(); return; }
+                if (x >= width() - 18) { close(); return; }
                 isDragging = !waSystemMove(this);
                 dragPosition = waMouseGlobalPos(event) - frameGeometry().topLeft();
                 return;
@@ -658,7 +663,7 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
         // Classic skin layout
         // Title bar
         if (y < 14) {
-            if (x >= 264) { hide(); return; }
+            if (x >= 264) { close(); return; }
             isDragging = !waSystemMove(this);
             dragPosition = waMouseGlobalPos(event) - frameGeometry().topLeft();
             return;
@@ -730,7 +735,7 @@ void EqualizerWindow::showPresetsMenu(QPoint globalPos) {
             update();
             return;
         }
-        int pos = 63 - ((y - 38) * 63) / 52;
+        int pos = 63 - qRound((y - 38 - 5) * 63.0 / 52);
         if (pos < 0) pos = 0;
         if (pos > 63) pos = 63;
         if (draggingSlider == 0) preampValue = pos;

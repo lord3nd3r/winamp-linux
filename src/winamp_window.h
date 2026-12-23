@@ -523,6 +523,7 @@ public slots:
         }
     }
 
+    void noteEqualizerClosed() { eqBtnOn = false; update(); }
     void notePlaylistClosed() { plBtnOn = false; update(); }
 
     void toggleEasyMove() { easyMove = !easyMove; }
@@ -2405,7 +2406,19 @@ protected:
             // Hover tracking
             int oldHover = modernHovered;
             modernHovered = modernHit(QPoint(x, y));
-            if (oldHover != modernHovered) update();
+            if (oldHover != modernHovered) {
+                update();
+                QToolTip::hideText();
+                if (showTooltips && modernHovered >= 0) {
+                    const auto &c = modernSkin.layout.controls[modernHovered];
+                    QString tip;
+                    if (c.action == "EQ_TOGGLE")
+                        tip = eqWindow->isEnabled() ? tr("Equalizer is on") : tr("Equalizer is off");
+                    else if (c.action == "EQ_AUTO")
+                        tip = eqWindow->isAutoEnabled() ? tr("Automatic presets are on") : tr("Automatic presets are off");
+                    if (!tip.isEmpty()) QToolTip::showText(waMouseGlobalPos(event), tip, this, c.rect);
+                }
+            }
             return;
         }
         
@@ -2507,6 +2520,7 @@ protected:
                     modernSlide(c, skinPos(event));
                     if (c.action == "SEEK") commitSeekDrag();
                 } else if (modernHit(skinPos(event)) == index) {
+                    QToolTip::hideText();
                     modernAction(c, skinPos(event));
                 }
                 update();
