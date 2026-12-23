@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries come from the published GitHub release notes and the commits between tags.
 Release package text that only repeats the distro matrix is summarized, not copied in full.
 
+## [1.5.2] - 2026-12-22
+
+### Fixed
+
+- The Diablo II EQ button now opens and closes the panel and lights up when it is visible. Closing the standalone equalizer clears the player's EQ indicator.
+- Classic equalizer sliders and the frequency graph now move up for a boost and down for a cut. Modern ON and AUTO tooltips show their current state.
+
 ## [1.5.1] - 2026-12-22
 
 ### Added
@@ -239,6 +246,7 @@ First beta. Pre-release. Packages: `.deb` (Debian / Ubuntu / Mint), `.rpm` (Fedo
 - Some plugins are not ported.
 - A Windows build was planned via CI and is not part of this release.
 
+[1.5.2]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.1...f41cbca7c25ac13022e56b9bdf604998ac7c67bb
 [1.5.1]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.4.0...v1.5.0
 [1.4.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.3.1...v1.4.0

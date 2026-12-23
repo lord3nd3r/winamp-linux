@@ -13,7 +13,7 @@
 
 <p align="center">
   A native Linux player with classic Winamp skins, experimental Winamp 5 layouts, a 10-band EQ and a playlist editor.<br>
-  <a href="https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.1">v1.5.1</a>
+  <a href="https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.1">Latest binaries (v1.5.1)</a>
   ·
   <a href="#-download--install">Download</a>
   ·
@@ -29,7 +29,7 @@
 
 ## ⚡ Now playing
 
-Version **1.5.1** adds experimental Winamp 5 XML skins, fixes CUE playback and playlist saving, and restores the Queue button. See [the changelog](CHANGELOG.md#151---2026-12-22) for details.
+Source version **1.5.2** fixes the EQ panel indicator and classic slider direction. See [the changelog](CHANGELOG.md#152---2026-12-22) for details.
 
 Drop files, load a `.wsz`, and hit play. Qt 6 (Qt 5 still builds) talks to GStreamer or FFmpeg. The next song is preloaded so the gap stays short. On Qt 6.8+ the spectrum, EQ, Milkdrop, and balance ride a PCM tap. Older Qt, including the AppImage, still plays; those four stay dark and the balance readout says ` (NO TAP)`.
 

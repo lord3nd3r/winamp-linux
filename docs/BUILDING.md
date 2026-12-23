@@ -139,7 +139,7 @@ Policy: zero warnings on both the Qt 5 and Qt 6 configures.
 | `WINAMP_DISTRO_ID` | Suffix in package filenames (default `linux`) |
 | `CPACK_GENERATOR` | `DEB;TGZ` (default) or `RPM;TGZ` |
 
-`project(Winamp VERSION 1.5.1 ...)` in `CMakeLists.txt`, `WINAMP_VERSION_FULL`, and `kWinampVersion` in `src/constants.h` must stay aligned with the GitHub release tag. Bump all three when cutting a release and record the user-visible changes in [CHANGELOG.md](../CHANGELOG.md).
+`project(Winamp VERSION 1.5.2 ...)` in `CMakeLists.txt`, `WINAMP_VERSION_FULL`, and `kWinampVersion` in `src/constants.h` must stay aligned with the GitHub release tag. Bump all three when cutting a release and record the user-visible changes in [CHANGELOG.md](../CHANGELOG.md).
 
 ## Tests
 
@@ -215,13 +215,13 @@ For an x86 Linux build with Qt 6.8 or newer, install a multilib C++ compiler, 32
 
 ## AppImage
 
-`packaging/appimage/build-appimage.sh` produces `Winamp-<version>-x86_64.AppImage`. The release workflow runs it on Ubuntu 22.04 (glibc 2.35, Qt 6.2.4) with `APPIMAGE_SMOKE=1`. A tag named `v1.5.1` sets `VERSION=1.5.1`, so the artifact is `Winamp-1.5.1-x86_64.AppImage` plus a `.zsync` file (`gh-releases-zsync`). linuxdeploy plus the Qt and GStreamer plugins bundle platforms (xcb, Wayland, offscreen), image formats, OpenSSL, GStreamer, TagLib, projectM presets, HarfBuzz, and FriBidi. OpenGL and `python3` stay on the host. Because that Qt is 6.2, the AppImage is a no-tap build: spectrum, EQ processing, Milkdrop samples, and balance are compiled out.
+`packaging/appimage/build-appimage.sh` produces `Winamp-<version>-x86_64.AppImage`. The release workflow runs it on Ubuntu 22.04 (glibc 2.35, Qt 6.2.4) with `APPIMAGE_SMOKE=1`. A tag named `v1.5.2` sets `VERSION=1.5.2`, so the artifact is `Winamp-1.5.2-x86_64.AppImage` plus a `.zsync` file (`gh-releases-zsync`). linuxdeploy plus the Qt and GStreamer plugins bundle platforms (xcb, Wayland, offscreen), image formats, OpenSSL, GStreamer, TagLib, projectM presets, HarfBuzz, and FriBidi. OpenGL and `python3` stay on the host. Because that Qt is 6.2, the AppImage is a no-tap build: spectrum, EQ processing, Milkdrop samples, and balance are compiled out.
 
 Smoke coverage: `--help`, `--version`, an offscreen launch, and `--cli` against a generated WAV. A `v*` tag attaches the AppImage to the GitHub release. `workflow_dispatch` uploads it as an artifact only.
 
 ```bash
-chmod +x Winamp-1.5.1-x86_64.AppImage
-./Winamp-1.5.1-x86_64.AppImage --version
+chmod +x Winamp-1.5.2-x86_64.AppImage
+./Winamp-1.5.2-x86_64.AppImage --version
 ```
 
-If FUSE is missing, `APPIMAGE_EXTRACT_AND_RUN=1 ./Winamp-1.5.1-x86_64.AppImage`.
+If FUSE is missing, `APPIMAGE_EXTRACT_AND_RUN=1 ./Winamp-1.5.2-x86_64.AppImage`.
