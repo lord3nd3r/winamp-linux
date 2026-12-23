@@ -799,19 +799,21 @@ public:
             inlineAvs.feed(buffer);
 
         // ---- VISUALIZATION (always runs, regardless of EQ) ----
-        auto extractData = [&](auto *data) {
-            float scale = 1.0f;
-            if constexpr (std::is_same_v<std::decay_t<decltype(*data)>, qint16>)
-                scale = 1.0f / 32768.0f;
-
-            for (int i = 0; i < 75 && i < sampleCount; i++)
-                oscData[i] = data[i * channels] * scale;
-
-            float fftInput[512];
-            memset(fftInput, 0, sizeof(fftInput));
-            int n = qMin(sampleCount, 512);
-            for (int i = 0; i < n; i++)
-                fftInput[i] = data[i * channels] * scale;
+        auto extractData = [&](const auto *data, float center, float scale) {
+            const int n = qMin(sampleCount, 512);
+            if (n <= 0 || channels <= 0) return;
+            float fftInput[512] = {};
+            float lSum = 0, rSum = 0;
+            for (int i = 0; i < n; ++i) {
+                const float l = (float(data[i * channels]) - center) * scale;
+                const float r = channels > 1 ? (float(data[i * channels + 1]) - center) * scale : l;
+                fftInput[i] = l;
+                if (i < 75) oscData[i] = l;
+                lSum += l * l;
+                rSum += r * r;
+            }
+            vuData[0] = sqrtf(lSum / n) * 3.0f;
+            vuData[1] = sqrtf(rSum / n) * 3.0f;
 
             float magnitudes[256];
             fft512(fftInput, magnitudes);
@@ -836,36 +838,17 @@ public:
             }
         };
 
-        // Extract visualization data + VU meter
-        if (fmt.sampleFormat() == QAudioFormat::Int16) {
-            extractData(buffer.constData<qint16>());
-            const qint16 *data = buffer.constData<qint16>();
-            float lSum = 0, rSum = 0;
-            int n = qMin(sampleCount, 512);
-            for (int i = 0; i < n; i++) {
-                float l = data[i * channels] / 32768.0f;
-                float r = (channels > 1) ? data[i * channels + 1] / 32768.0f : l;
-                lSum += l * l;
-                rSum += r * r;
-            }
-            vuData[0] = sqrtf(lSum / n) * 3.0f;
-            vuData[1] = sqrtf(rSum / n) * 3.0f;
-            if (milkdropWindow && milkdropWindow->isVisible())
+        switch (fmt.sampleFormat()) {
+        case QAudioFormat::UInt8: extractData(buffer.constData<quint8>(), 128.f, 1.f / 128); break;
+        case QAudioFormat::Int16: extractData(buffer.constData<qint16>(), 0.f, 1.f / 32768); break;
+        case QAudioFormat::Int32: extractData(buffer.constData<qint32>(), 0.f, 1.f / 2147483648.f); break;
+        case QAudioFormat::Float: extractData(buffer.constData<float>(), 0.f, 1.f); break;
+        default: return;
+        }
+        if (milkdropWindow && milkdropWindow->isVisible()) {
+            if (fmt.sampleFormat() == QAudioFormat::Int16)
                 milkdropWindow->feedPCMInt16(buffer.constData<qint16>(), sampleCount, channels);
-        } else if (fmt.sampleFormat() == QAudioFormat::Float) {
-            extractData(buffer.constData<float>());
-            const float *data = buffer.constData<float>();
-            float lSum = 0, rSum = 0;
-            int n = qMin(sampleCount, 512);
-            for (int i = 0; i < n; i++) {
-                float l = data[i * channels];
-                float r = (channels > 1) ? data[i * channels + 1] : l;
-                lSum += l * l;
-                rSum += r * r;
-            }
-            vuData[0] = sqrtf(lSum / n) * 3.0f;
-            vuData[1] = sqrtf(rSum / n) * 3.0f;
-            if (milkdropWindow && milkdropWindow->isVisible())
+            else if (fmt.sampleFormat() == QAudioFormat::Float)
                 milkdropWindow->feedPCMFloat(buffer.constData<float>(), sampleCount, channels);
         }
     }

@@ -155,6 +155,9 @@ inline void waQueueSource(QMediaPlayer *player, const QUrl &url, QIODevice *devi
 inline void waReleaseMediaPlayerImpl(QMediaPlayer *player) {
     if (!player)
         return;
+    // Even an unused preload player gets a sealed entry below. Register
+    // destruction cleanup so a later player at the same address can load.
+    waEnsureSourcePump(player);
     QPointer<QMediaPlayer> alive(player);
     {
         WaSourceRequest &slot = waSourceGate().requests[player];

@@ -173,6 +173,15 @@ private slots:
     }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+    void testUnusedPlayerCleanup() {
+        // An idle second player can be released without ever loading a URL.
+        auto *unused = new QMediaPlayer;
+        waReleaseMediaPlayer(unused);
+        delete unused;
+        QVERIFY(!waSourceGate().requests.contains(unused));
+        QVERIFY(!waSourceGate().hooked.contains(unused));
+    }
+
     void testInlineAvsAudio() {
         if (!QFileInfo(QCoreApplication::applicationDirPath() + "/avs/winamp-avs").isExecutable())
             QSKIP("Optional AVS helper is not installed");
@@ -499,6 +508,20 @@ void TestPlayback::testIntegerMeterScaling() {
     w.updateMeters(floats, 1, 512);
     QCOMPARE(w.vuData[0], level);
     QCOMPARE(w.spectrumData[13], peak);
+    for (auto type : {QAudioFormat::Int32, QAudioFormat::UInt8}) {
+        format.setSampleFormat(type);
+        QAudioBuffer block(512, format);
+        for (int i = 0; i < 512; ++i) {
+            const int sign = i % 4 < 2 ? 1 : -1;
+            if (type == QAudioFormat::Int32) block.data<qint32>()[i] = sign * 1073741824;
+            else block.data<quint8>()[i] = 128 + sign * 64;
+        }
+        w.resetMeters();
+        w.updateMeters(block, 1, 512);
+        QCOMPARE(w.oscData[2], -.5f);
+        QCOMPARE(w.vuData[0], level);
+        QCOMPARE(w.spectrumData[13], peak);
+    }
 }
 #endif
 

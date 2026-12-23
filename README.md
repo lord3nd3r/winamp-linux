@@ -12,7 +12,7 @@
 <p align="center"><strong>It really whips the llama's ass... on Linux.</strong></p>
 
 <p align="center">
-  A native Winamp 2.x player. Classic skins, green spectrum, 10-band EQ, playlist editor.<br>
+  A native Linux player with classic Winamp skins, experimental Winamp 5 layouts, a 10-band EQ and a playlist editor.<br>
   <a href="https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.1">v1.5.1</a>
   ·
   <a href="#-download--install">Download</a>
@@ -23,11 +23,8 @@
 </p>
 
 <p align="center">
-  <img src="winamp.png" alt="Main window, equalizer, and playlist" width="720">
-</p>
-
-<p align="center">
-  <img src="docs/images/winamp-classic-stack.png" alt="Classic main, equalizer, and playlist stack" width="360">
+  <img src="docs/images/winamp-modern-diablo.png" alt="Winamp for Linux 1.5.1 playing Emberfall with the Diablo II: Resurrected skin, spectrum, equalizer and matching playlist" width="860"><br>
+  <sub>Winamp 5 XML skin · Diablo II: Resurrected by <a href="https://winamp.spacecatsamba.com/">sambaneko</a> · Skin available separately</sub>
 </p>
 
 ## ⚡ Now playing
@@ -76,6 +73,10 @@ Matching `.tar.gz` files (and the AppImage `.zsync`) sit on the same release. No
 Arch needs Extra’s **`projectm` 3.1.12**, which the package depends on. Do not swap in `libprojectm` 4.x.
 
 ## 🦙 Skins
+
+<p align="center">
+  <img src="winamp.png" alt="Classic Winamp main window, equalizer and playlist" width="720">
+</p>
 
 Preferences saves the archive or folder you chose and loads it next time. Classic `.wsz` packs from [skins.webamp.org](https://skins.webamp.org/) are the usual source. The player reads them in-process (no `unzip` program). If that file is gone, you get the built-in default.
 
