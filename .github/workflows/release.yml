@@ -81,7 +81,11 @@ jobs:
         if: matrix.family == 'suse'
         run: |
           zypper --non-interactive --gpg-auto-import-keys refresh
+          # Align the pinned image's RPM libraries with the rolling repository.
+          # Mixing Lua 5.4 and 5.5 in rpmbuild aborts CPack after the tests.
+          zypper --non-interactive dup --no-recommends
           zypper --non-interactive install -y git tar file rpm-build which gzip
+          rpmbuild --eval '%{lua:print(_VERSION)}'
 
       - name: Checkout
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
