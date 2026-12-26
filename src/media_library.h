@@ -1,4 +1,4 @@
-// media_library.h — Winamp Media Library
+// media_library.h - Winamp Media Library
 #pragma once
 
 #include <QWidget>
@@ -15,9 +15,47 @@
 #include <QFileSystemModel>
 #include <QStandardPaths>
 #include <QCoreApplication>
+#include <QSettings>
+#include <QDir>
+#include <QHash>
+#include <QEvent>
 #include "constants.h"
 #include "compat.h"
 #include "translator.h"
+
+// Winamp GEN.BMP generic window chrome (media library, AVS and other gen windows).
+// Sheet layout: two 20px title rows (active at y=0, inactive at y=21), each with six
+// 25px pieces: left corner, left end, title centre, right end, side fill, right corner.
+// Bottom left (0,42) and bottom right (0,57) corners are 125x14, bottom fill is
+// (127,72,25,14). Left border (127,42,11,29), right border (139,42,8,29), with
+// 24px bottom pieces at (158,42) and (170,42). Pressed close button (148,42,9,9).
+// Title font: active letters at y=88, inactive at y=96, digits at y=72 / y=80.
+struct GenChrome {
+    static constexpr int titleH = 20;
+    static constexpr int leftW = 11;
+    static constexpr int rightW = 8;
+    static constexpr int bottomH = 14;
+    static constexpr int pieceW = 25;
+    static constexpr int cornerW = 125;
+    static constexpr int sideTileH = 29;
+    static constexpr int sideBottomH = 24;
+    static constexpr int gripSize = 20;
+
+    static QRect topLeft(bool a) { return QRect(0, a ? 0 : 21, pieceW, titleH); }
+    static QRect topLeftEnd(bool a) { return QRect(26, a ? 0 : 21, pieceW, titleH); }
+    static QRect topCenter(bool a) { return QRect(52, a ? 0 : 21, pieceW, titleH); }
+    static QRect topRightEnd(bool a) { return QRect(78, a ? 0 : 21, pieceW, titleH); }
+    static QRect topFill(bool a) { return QRect(104, a ? 0 : 21, pieceW, titleH); }
+    static QRect topRight(bool a) { return QRect(130, a ? 0 : 21, pieceW, titleH); }
+    static QRect bottomLeft() { return QRect(0, 42, cornerW, bottomH); }
+    static QRect bottomRight() { return QRect(0, 57, cornerW, bottomH); }
+    static QRect bottomFill() { return QRect(127, 72, pieceW, bottomH); }
+    static QRect sideLeft() { return QRect(127, 42, leftW, sideTileH); }
+    static QRect sideLeftBottom() { return QRect(158, 42, leftW, sideBottomH); }
+    static QRect sideRight() { return QRect(139, 42, rightW, sideTileH); }
+    static QRect sideRightBottom() { return QRect(170, 42, rightW, sideBottomH); }
+    static QRect closePressed() { return QRect(148, 42, 9, 9); }
+};
 
 class MediaLibraryWindow : public QWidget {
     Q_OBJECT
@@ -27,10 +65,15 @@ public:
         setWindowTitle(TR("win.library.title", "Winamp Library"));
         setWindowFlags(Qt::Window | Qt::FramelessWindowHint);
         setAttribute(Qt::WA_DeleteOnClose, false);  // Don't delete on close, just hide
+        setMouseTracking(true);
         resize(275, 300);
-        setMinimumSize(275, 200);
+        setMinimumSize(275, 116);
         
-        // Load gen.bmp and genex.bmp for skinning
+        // Start with the saved skin so the library matches the player on startup
+        {
+            QSettings s(configPath(), QSettings::IniFormat);
+            skinPath = s.value("skin").toString();
+        }
         loadSkin();
         
         // Create tree view for browsing music folders
@@ -53,9 +96,8 @@ public:
         treeView->setModel(fileModel);
         treeView->setRootIndex(fileModel->index(musicPath));
         treeView->setColumnWidth(0, 200);
-        treeView->setStyleSheet(QString("QTreeView { background-color: %1; color: %2; border: none; }")
-                               .arg(bgColor.name()).arg(fgColor.name()));
         treeView->setSelectionMode(QTreeView::ExtendedSelection);
+        applyTreeStyle();
         
         // Double-click to add to playlist
         connect(treeView, &QTreeView::doubleClicked, this, &MediaLibraryWindow::onItemDoubleClicked);
@@ -68,6 +110,15 @@ public:
     }
     
     void setPlaylistWindow(QObject *pl) { playlistWindow = pl; }
+
+    // Follow the player's skin. Accepts a skin directory or a .wsz/.zip archive.
+    // Falls back to the default skin when the chosen skin has no gen.bmp.
+    void setSkinPath(const QString &path) {
+        skinPath = path;
+        loadSkin();
+        applyTreeStyle();
+        update();
+    }
     
 signals:
     void addToPlaylist(const QString &filePath);
@@ -76,69 +127,142 @@ signals:
 protected:
     void paintEvent(QPaintEvent*) override {
         QPainter p(this);
-        
-        if (genBitmap.isNull()) {
+        const int w = width();
+        const int h = height();
+
+        p.fillRect(rect(), bgColor);
+
+        if (genBitmap.isNull() || genBitmap.width() < 155 || genBitmap.height() < 103) {
             // Fallback if skin not loaded
-            p.fillRect(rect(), Qt::darkGray);
+            p.fillRect(rect(), QColor(36, 36, 60));
+            p.setPen(fgColor);
+            p.drawText(QRect(0, 0, w, GenChrome::titleH), Qt::AlignCenter, windowTitle());
             return;
         }
-        
-        // Draw window frame from gen.bmp
-        // The layout is similar to minibrowser: corners + edges that tile
-        // gen.bmp is 194x109:
-        // Top-left corner (0,0) to (24,24)
-        // Top-right corner (170,0) to (194,24)
-        // Bottom-left corner (0,85) to (24,109)
-        // Bottom-right corner (170,85) to (194,109)
-        // Left edge: (0,24) height 61
-        // Right edge: (170,24) height 61
-        // Top edge: (24,0) width 146
-        // Bottom edge: (24,85) width 146
-        
-        int w = width();
-        int h = height();
-        
-        // Corners
-        p.drawPixmap(0, 0, genBitmap, 0, 0, 24, 24);                    // top-left
-        p.drawPixmap(w - 24, 0, genBitmap, 170, 0, 24, 24);             // top-right
-        p.drawPixmap(0, h - 24, genBitmap, 0, 85, 24, 24);              // bottom-left
-        p.drawPixmap(w - 24, h - 24, genBitmap, 170, 85, 24, 24);       // bottom-right
-        
-        // Edges (tiled)
-        for (int x = 24; x < w - 24; x += 146) {
-            int tileW = qMin(146, w - 24 - x);
-            p.drawPixmap(x, 0, genBitmap, 24, 0, tileW, 24);            // top edge
-            p.drawPixmap(x, h - 24, genBitmap, 24, 85, tileW, 24);      // bottom edge
+
+        const bool active = isActiveWindow();
+        const int titleH = GenChrome::titleH;
+        const int leftW = GenChrome::leftW;
+        const int rightW = GenChrome::rightW;
+        const int bottomH = GenChrome::bottomH;
+        const int pieceW = GenChrome::pieceW;
+
+        auto tileH = [&](const QRect &src, int dx, int dy, int dw, int dh) {
+            if (dw <= 0 || dh <= 0 || src.width() <= 0) return;
+            p.save();
+            p.setClipRect(QRect(dx, dy, dw, dh), Qt::IntersectClip);
+            for (int x = dx; x < dx + dw; x += src.width())
+                p.drawPixmap(x, dy, genBitmap, src.x(), src.y(), src.width(), qMin(src.height(), dh));
+            p.restore();
+        };
+        auto tileV = [&](const QRect &src, int dx, int dy, int dh) {
+            if (dh <= 0 || src.height() <= 0) return;
+            p.save();
+            p.setClipRect(QRect(dx, dy, src.width(), dh), Qt::IntersectClip);
+            for (int y = dy; y < dy + dh; y += src.height())
+                p.drawPixmap(dx, y, genBitmap, src.x(), src.y(), src.width(), src.height());
+            p.restore();
+        };
+        auto blit = [&](int dx, int dy, const QRect &src) {
+            p.drawPixmap(dx, dy, genBitmap, src.x(), src.y(), src.width(), src.height());
+        };
+
+        // ---- Title bar: (1) (5..) (2) (3.. title ..3) (4) (5..) (6) ----
+        const QString title = windowTitle().toUpper();
+        const int textW = titleTextWidth(title);
+        const int fixedW = 4 * pieceW;
+        int leftFill = 0, rightFill = 0, centerW = textW + 7;
+        const int avail = w - fixedW;
+        if (avail >= centerW) {
+            leftFill = (avail - centerW) / 2;
+            rightFill = avail - centerW - leftFill;
+        } else {
+            centerW = qMax(0, avail);
         }
-        for (int y = 24; y < h - 24; y += 61) {
-            int tileH = qMin(61, h - 24 - y);
-            p.drawPixmap(0, y, genBitmap, 0, 24, 24, tileH);            // left edge
-            p.drawPixmap(w - 24, y, genBitmap, 170, 24, 24, tileH);     // right edge
-        }
-        
-        // Fill center with background color
-        p.fillRect(24, 24, w - 48, h - 48, bgColor);
-        
-        // Draw titlebar text "Winamp Library" using gen.bmp font
-        QString title = "Winamp Library";
-        int textX = 30;
-        for (const QChar &ch : title) {
-            QPoint charPos = getTitleCharPos(ch);
-            if (charPos.x() >= 0) {
-                p.drawPixmap(textX, 6, genBitmap, charPos.x(), charPos.y(), getCharWidth(ch), 10);
-                textX += getCharWidth(ch);
+        int x = 0;
+        blit(x, 0, GenChrome::topLeft(active));
+        x += pieceW;
+        tileH(GenChrome::topFill(active), x, 0, leftFill, titleH);
+        x += leftFill;
+        if (w >= 2 * pieceW) blit(x, 0, GenChrome::topLeftEnd(active));
+        x += pieceW;
+        const int centerX = x;
+        tileH(GenChrome::topCenter(active), x, 0, centerW, titleH);
+        x += centerW;
+        if (w >= 3 * pieceW) blit(x, 0, GenChrome::topRightEnd(active));
+        x += pieceW;
+        tileH(GenChrome::topFill(active), x, 0, rightFill, titleH);
+        blit(w - pieceW, 0, GenChrome::topRight(active));
+
+        // Title text, centred in the title centre piece
+        if (centerW > 7) {
+            p.save();
+            p.setClipRect(QRect(centerX + 3, 0, centerW - 6, titleH), Qt::IntersectClip);
+            int tx = centerX + (centerW - textW) / 2;
+            const int ty = 6;
+            for (const QChar &ch : title) {
+                const GenGlyph g = glyphFor(ch, active);
+                if (g.valid)
+                    p.drawPixmap(tx, ty, genBitmap, g.x, g.y, g.w, 7);
+                tx += (ch == ' ') ? 5 : (g.valid ? g.w : 5);
             }
+            p.restore();
         }
+
+        // Pressed close button (the normal button is part of the right corner piece)
+        if (closePressed)
+            blit(w - 11, 3, GenChrome::closePressed());
+
+        // ---- Side borders ----
+        const int sideTop = titleH;
+        const int sideBottom = h - bottomH;
+        const int sideH = sideBottom - sideTop;
+        if (sideH > 0) {
+            tileV(GenChrome::sideLeft(), 0, sideTop, sideH);
+            tileV(GenChrome::sideRight(), w - rightW, sideTop, sideH);
+            const int bottomPieceH = qMin(GenChrome::sideBottomH, sideH);
+            p.drawPixmap(0, sideBottom - bottomPieceH, genBitmap,
+                         GenChrome::sideLeftBottom().x(),
+                         GenChrome::sideLeftBottom().y() + GenChrome::sideBottomH - bottomPieceH,
+                         leftW, bottomPieceH);
+            p.drawPixmap(w - rightW, sideBottom - bottomPieceH, genBitmap,
+                         GenChrome::sideRightBottom().x(),
+                         GenChrome::sideRightBottom().y() + GenChrome::sideBottomH - bottomPieceH,
+                         rightW, bottomPieceH);
+        }
+
+        // ---- Bottom border with resize grip ----
+        const int by = h - bottomH;
+        tileH(GenChrome::bottomFill(), 0, by, w, bottomH);
+        const int cornerW = qMin(GenChrome::cornerW, w / 2);
+        p.drawPixmap(0, by, genBitmap, 0, 42, cornerW, bottomH);
+        p.drawPixmap(w - cornerW, by, genBitmap, GenChrome::cornerW - cornerW, 57, cornerW, bottomH);
+
+        // ---- Content area ----
+        p.fillRect(leftW, titleH, w - leftW - rightW, h - titleH - bottomH, bgColor);
     }
     
     void resizeEvent(QResizeEvent*) override {
         updateLayout();
     }
+
+    void changeEvent(QEvent *event) override {
+        if (event->type() == QEvent::ActivationChange)
+            update();
+        QWidget::changeEvent(event);
+    }
     
     void mousePressEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
-            // Check for resize edges first
-            ResizeEdge edge = hitTestResize(event->pos());
+            const QPoint pos = event->pos();
+            if (closeButtonRect().contains(pos)) {
+                closePressed = true;
+                update();
+                return;
+            }
+
+            // Resize grip in the bottom-right corner, plus the window edges
+            ResizeEdge edge = hitTestResize(pos);
             if (edge != NoEdge) {
                 isResizing = true;
                 resizeEdge = edge;
@@ -147,10 +271,10 @@ protected:
                 return;
             }
             
-            // Check if clicking in titlebar area (draggable)
-            if (event->pos().y() < 24) {
+            // Titlebar is draggable
+            if (pos.y() < GenChrome::titleH) {
                 isDragging = !waSystemMove(this);
-                dragStartPos = event->pos();
+                dragStartPos = pos;
             }
         }
     }
@@ -191,6 +315,14 @@ protected:
             move(waMouseGlobalPos(event) - dragStartPos);
             return;
         }
+
+        if (closePressed) {
+            if (!closeButtonRect().contains(event->pos())) {
+                closePressed = false;
+                update();
+            }
+            return;
+        }
         
         // Update cursor for resize edges
         ResizeEdge edge = hitTestResize(event->pos());
@@ -199,6 +331,13 @@ protected:
     
     void mouseReleaseEvent(QMouseEvent *event) override {
         if (event->button() == Qt::LeftButton) {
+            if (closePressed) {
+                closePressed = false;
+                update();
+                if (closeButtonRect().contains(event->pos()))
+                    hide();
+                return;
+            }
             isDragging = false;
             isResizing = false;
             resizeEdge = NoEdge;
@@ -207,7 +346,7 @@ protected:
     
     void mouseDoubleClickEvent(QMouseEvent *event) override {
         // Double-click titlebar to close
-        if (event->pos().y() < 24) {
+        if (event->pos().y() < GenChrome::titleH && !closeButtonRect().contains(event->pos())) {
             hide();
         }
     }
@@ -242,83 +381,191 @@ private:
         TopEdge = 4,
         BottomEdge = 8
     };
-    
+
+    struct GenGlyph {
+        int x = 0;
+        int y = 0;
+        int w = 0;
+        bool valid = false;
+    };
+
+    QRect closeButtonRect() const {
+        return QRect(width() - 11, 3, 9, 9);
+    }
+
+    // Case-insensitive lookup of a file inside a skin directory
+    static QString findSkinFile(const QString &dir, const QString &name) {
+        if (dir.isEmpty()) return QString();
+        QDir d(dir);
+        if (!d.exists()) return QString();
+        const QString exact = d.filePath(name);
+        if (QFile::exists(exact)) return exact;
+        const QStringList entries = d.entryList(QDir::Files);
+        for (const QString &e : entries) {
+            if (e.compare(name, Qt::CaseInsensitive) == 0)
+                return d.filePath(e);
+        }
+        return QString();
+    }
+
+    QStringList defaultSkinDirs() const {
+        const QString appDir = QCoreApplication::applicationDirPath();
+        QStringList dirs = { "skins/default", "assets" };
+        dirs << winampSkinAndResourcePaths(appDir);
+        return dirs;
+    }
+
     void loadSkin() {
-        // Try to load gen.bmp and genex.bmp from skin paths
-        QString appDir = QCoreApplication::applicationDirPath();
-        QStringList skinPaths = {
-            "skins/default",
-            "assets"
-        };
-        for (const QString &root : winampDataRoots(appDir)) {
-            skinPaths << (root + "/skins/default")
-                      << (root + "/resource");
-        }
-        
-        for (const QString &basePath : skinPaths) {
-            QString genPath = basePath + "/gen.bmp";
-            QString genexPath = basePath + "/genex.bmp";
-            
-            if (QFile::exists(genPath) && genBitmap.isNull()) {
-                genBitmap = QPixmap(genPath);
+        genBitmap = QPixmap();
+        genexBitmap = QPixmap();
+
+        QStringList dirs;
+        QString dir = skinPath;
+        if (!dir.isEmpty() && isSkinArchivePath(dir))
+            dir = QFile::exists(dir) ? extractSkinArchive(dir) : QString();
+        if (!dir.isEmpty() && QDir(dir).exists() && !isModernSkinDir(dir))
+            dirs << dir;
+        dirs << defaultSkinDirs();
+
+        QString genDir;
+        for (const QString &d : dirs) {
+            const QString gen = findSkinFile(d, "gen.bmp");
+            if (!gen.isEmpty()) {
+                QPixmap pm(gen);
+                if (!pm.isNull()) {
+                    genBitmap = pm;
+                    genDir = d;
+                    break;
+                }
             }
-            if (QFile::exists(genexPath) && genexBitmap.isNull()) {
-                genexBitmap = QPixmap(genexPath);
+        }
+        // genex.bmp from the same skin first, then the default skin
+        QStringList exDirs;
+        if (!genDir.isEmpty()) exDirs << genDir;
+        exDirs << defaultSkinDirs();
+        for (const QString &d : exDirs) {
+            const QString genex = findSkinFile(d, "genex.bmp");
+            if (!genex.isEmpty()) {
+                QPixmap pm(genex);
+                if (!pm.isNull()) {
+                    genexBitmap = pm;
+                    break;
+                }
             }
         }
-        
-        // Load colors from genex.bmp if available
+
+        // Generic window list colours from genex.bmp
+        bgColor = QColor(0, 0, 0);
+        fgColor = QColor(0, 255, 0);
         if (!genexBitmap.isNull()) {
             QImage img = genexBitmap.toImage();
-            if (img.width() >= 95 && img.height() >= 1) {
-                // Read color palette from genex.bmp (x=48 onwards, every other pixel)
-                bgColor = img.pixelColor(52, 0);    // x=52: window background
-                fgColor = img.pixelColor(56, 0);    // x=56: window text color
+            if (img.width() > 50 && img.height() >= 1) {
+                const QColor ib = img.pixelColor(48, 0);
+                const QColor ifg = img.pixelColor(50, 0);
+                if (ib.isValid()) bgColor = ib;
+                if (ifg.isValid()) fgColor = ifg;
             }
         }
-        
-        // Fallback colors if not loaded
-        if (!bgColor.isValid()) bgColor = QColor(36, 36, 60);
-        if (!fgColor.isValid()) fgColor = QColor(255, 255, 255);
-    }
-    
-    QPoint getTitleCharPos(QChar ch) {
-        // gen.bmp titlebar font starts at y=99 (highlighted) and y=100-109 (normal)
-        // We'll use the highlighted version for now
-        // The font is variable width, first color before 'A' is delimiter
-        // For simplicity, use a standard 5-pixel width assumption
-        int yPos = 99;  // Highlighted titlebar font row
-        
-        if (ch >= 'A' && ch <='Z') {
-            return QPoint(3 + (ch.toLatin1() - 'A') * 5, yPos);
-        } else if (ch >= 'a' && ch <= 'z') {
-            return QPoint(3 + (ch.toLatin1() - 'a') * 5, yPos);
-        } else if (ch >= '0' && ch <= '9') {
-            return QPoint(3 + 26 * 5 + (ch.toLatin1() - '0') * 5, yPos);
-        } else if (ch == ' ') {
-            return QPoint(3 + 36 * 5, yPos);
+        // Fall back to the skin's playlist colours when genex.bmp is missing
+        if (genexBitmap.isNull() && !dir.isEmpty()) {
+            const SkinPlaylistColors pc = parsePleditTxt(dir);
+            bgColor = pc.normBg;
+            fgColor = pc.normal;
         }
-        return QPoint(-1, -1); // Unknown character
+        selColor = QColor(0, 0, 198);
+        if (!dir.isEmpty() && !findSkinFile(dir, "pledit.txt").isEmpty())
+            selColor = parsePleditTxt(dir).selectBg;
+
+        buildFont();
     }
-    
-    int getCharWidth(QChar ch) {
-        // For simplicity, assume 5px width for all chars
-        // A real implementation would read the delimiter pixel
-        if (ch == ' ') return 3;
-        return 5;
+
+    // Split a variable-width gen.bmp font row using the delimiter colour at x=0
+    void scanFontRow(const QImage &img, int y, const QString &chars, QHash<QChar, GenGlyph> &out) {
+        if (img.height() < y + 7 || img.width() < 2) return;
+        const QRgb delim = img.pixel(0, y);
+        int x = 1;
+        for (const QChar &ch : chars) {
+            int next = x;
+            while (next < img.width() && img.pixel(next, y) != delim)
+                ++next;
+            GenGlyph g;
+            g.x = x;
+            g.y = y;
+            g.w = next - x;
+            g.valid = g.w > 0;
+            out.insert(ch, g);
+            x = next + 1;
+            if (x >= img.width()) break;
+        }
+    }
+
+    void buildFont() {
+        activeGlyphs.clear();
+        inactiveGlyphs.clear();
+        if (genBitmap.isNull()) return;
+        const QImage img = genBitmap.toImage().convertToFormat(QImage::Format_RGB32);
+        const QString letters = QStringLiteral("ABCDEFGHIJKLMNOPQRSTUVWXYZ");
+        const QString digits = QStringLiteral("0123456789-:");
+        scanFontRow(img, 88, letters, activeGlyphs);
+        scanFontRow(img, 96, letters, inactiveGlyphs);
+        scanFontRow(img, 72, digits, activeGlyphs);
+        scanFontRow(img, 80, digits, inactiveGlyphs);
+    }
+
+    GenGlyph glyphFor(QChar ch, bool active) const {
+        const QHash<QChar, GenGlyph> &table = active ? activeGlyphs : inactiveGlyphs;
+        if (ch == ' ') {
+            GenGlyph g;
+            g.w = 5;
+            g.valid = false;  // space: advance only
+            return g;
+        }
+        return table.value(ch.toUpper(), GenGlyph());
+    }
+
+    int titleTextWidth(const QString &title) const {
+        int total = 0;
+        for (const QChar &ch : title) {
+            const GenGlyph g = glyphFor(ch, true);
+            total += (ch == ' ') ? 5 : (g.valid ? g.w : 5);
+        }
+        return total;
+    }
+
+    void applyTreeStyle() {
+        if (!treeView) return;
+        const QString bg = bgColor.name();
+        const QString fg = fgColor.name();
+        const QString sel = selColor.name();
+        treeView->setStyleSheet(QString(
+            "QTreeView { background-color: %1; color: %2; border: none; outline: none; }"
+            "QTreeView::item:selected { background-color: %3; color: %2; }"
+            "QTreeView::branch { background-color: %1; }"
+            "QHeaderView::section { background-color: %1; color: %2; border: none; padding: 1px 4px; }"
+            "QScrollBar:vertical { background: %1; width: 12px; margin: 0; }"
+            "QScrollBar:horizontal { background: %1; height: 12px; margin: 0; }"
+            "QScrollBar::handle { background: %3; min-height: 16px; min-width: 16px; }"
+            "QScrollBar::add-line, QScrollBar::sub-line { width: 0; height: 0; }"
+            "QScrollBar::add-page, QScrollBar::sub-page { background: %1; }"
+        ).arg(bg, fg, sel));
+        if (treeView->viewport())
+            treeView->viewport()->setAutoFillBackground(true);
     }
     
     ResizeEdge hitTestResize(QPoint pos) {
-        const int edgeSize = 8;
-        int w = width();
-        int h = height();
+        const int w = width();
+        const int h = height();
+        // Bottom-right resize grip
+        if (pos.x() >= w - GenChrome::gripSize && pos.y() >= h - GenChrome::gripSize)
+            return (ResizeEdge)(RightEdge | BottomEdge);
+
+        const int edgeSize = 4;
         ResizeEdge edge = NoEdge;
-        
         if (pos.x() < edgeSize) edge = (ResizeEdge)(edge | LeftEdge);
         else if (pos.x() > w - edgeSize) edge = (ResizeEdge)(edge | RightEdge);
         
-        if (pos.y() < edgeSize) edge = (ResizeEdge)(edge | TopEdge);
-        else if (pos.y() > h - edgeSize) edge = (ResizeEdge)(edge | BottomEdge);
+        if (pos.y() > h - edgeSize) edge = (ResizeEdge)(edge | BottomEdge);
+        // The top border is the titlebar drag area, so it is not a resize edge.
         
         return edge;
     }
@@ -338,26 +585,32 @@ private:
     }
     
     void updateLayout() {
-        // Position tree view inside the window frame (24px border on all sides)
+        // Content sits inside the gen chrome: 20px top, 11px left, 8px right, 14px bottom
         if (treeView) {
-            treeView->setGeometry(24, 24, width() - 48, height() - 48);
+            treeView->setGeometry(GenChrome::leftW, GenChrome::titleH,
+                                  qMax(0, width() - GenChrome::leftW - GenChrome::rightW),
+                                  qMax(0, height() - GenChrome::titleH - GenChrome::bottomH));
         }
     }
     
-    QTreeView *treeView;
-    QFileSystemModel *fileModel;
+    QTreeView *treeView = nullptr;
+    QFileSystemModel *fileModel = nullptr;
     QPixmap genBitmap;
     QPixmap genexBitmap;
-    QColor bgColor;
-    QColor fgColor;
+    QColor bgColor = QColor(0, 0, 0);
+    QColor fgColor = QColor(0, 255, 0);
+    QColor selColor = QColor(0, 0, 198);
+    QString skinPath;
+    QHash<QChar, GenGlyph> activeGlyphs;
+    QHash<QChar, GenGlyph> inactiveGlyphs;
     
-    bool isDragging;
-    bool isResizing;
-    ResizeEdge resizeEdge;
+    bool isDragging = false;
+    bool isResizing = false;
+    bool closePressed = false;
+    ResizeEdge resizeEdge = NoEdge;
     QPoint dragStartPos;
     QPoint resizeStartPos;
     QRect resizeStartGeometry;
     
     QObject *playlistWindow = nullptr;
 };
-

@@ -253,6 +253,14 @@ public:
         // Create media library window (hidden by default)
         mediaLibraryWindow = new MediaLibraryWindow(this);
         mediaLibraryWindow->hide();
+        {
+            // Match the skin the player starts with (archives are extracted for loading)
+            QSettings skinSettings(configPath(), QSettings::IniFormat);
+            const QString savedSkin = skinSettings.value("skin").toString();
+            const QString startupSkin = resolveSkinForLoad(savedSkin);
+            if (!startupSkin.isEmpty() && !isModernSkinDir(startupSkin))
+                mediaLibraryWindow->setSkinPath(startupSkin);
+        }
         connect(mediaLibraryWindow, &MediaLibraryWindow::addToPlaylist, this, [this](const QString &path) {
             playlistWindow->addTrack(path);
         });
@@ -861,6 +869,8 @@ public slots:
         eqWindow->update();
         if (videoWindow)
             videoWindow->update();
+        if (mediaLibraryWindow)
+            mediaLibraryWindow->setSkinPath(isModernSkin ? QString() : loadPath);
 
         QSettings s(configPath(), QSettings::IniFormat);
         activeSkinPath = source;
