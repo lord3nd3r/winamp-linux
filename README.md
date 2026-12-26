@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.2"><img src="https://img.shields.io/github/v/release/lord3nd3r/winamp-linux?style=flat-square&color=39ff14&labelColor=14171b&label=release" alt="Release"></a>
+  <a href="https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.3"><img src="https://img.shields.io/github/v/release/lord3nd3r/winamp-linux?style=flat-square&color=39ff14&labelColor=14171b&label=release" alt="Release"></a>
   <a href="https://github.com/lord3nd3r/winamp-linux/actions/workflows/ci.yml"><img src="https://img.shields.io/github/actions/workflow/status/lord3nd3r/winamp-linux/ci.yml?style=flat-square&label=CI&labelColor=14171b" alt="CI"></a>
   <a href="LICENSE.md"><img src="https://img.shields.io/badge/license-GPL--2.0-39ff14?style=flat-square&labelColor=14171b" alt="GPL-2.0"></a>
   <img src="https://img.shields.io/badge/platform-Linux-39ff14?style=flat-square&labelColor=14171b&logo=linux&logoColor=39ff14" alt="Linux">
@@ -13,7 +13,7 @@
 
 <p align="center">
   A native Linux player with classic Winamp skins, experimental Winamp 5 layouts, a 10-band EQ and a playlist editor.<br>
-  <a href="https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.2">Latest binaries (v1.5.2)</a>
+  <a href="https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.3">Latest binaries (v1.5.3)</a>
   ·
   <a href="#-download--install">Download</a>
   ·
@@ -29,7 +29,7 @@
 
 ## ⚡ Now playing
 
-Version **1.5.2** fixes the EQ panel indicator and classic slider direction. See [the changelog](CHANGELOG.md#152---2026-12-22) for details.
+Version **1.5.3** adds native chiptune and tracker playback and fixes the Media Library window frame. See [the changelog](CHANGELOG.md#153---2026-12-26) for details.
 
 Drop files, load a `.wsz`, and hit play. Qt 6 (Qt 5 still builds) talks to GStreamer or FFmpeg. The next song is preloaded so the gap stays short. On Qt 6.8+ the spectrum, EQ, Milkdrop, and balance ride a PCM tap. Older Qt, including the AppImage, still plays; those four stay dark and the balance readout says ` (NO TAP)`.
 
@@ -52,24 +52,24 @@ Drop files, load a `.wsz`, and hit play. Qt 6 (Qt 5 still builds) talks to GStre
 
 ## 📻 Download & install
 
-[v1.5.2](https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.2). Each distro package uses that system’s Qt. The AppImage is Ubuntu 22.04’s Qt 6.2: one file, no PCM tap.
+[v1.5.3](https://github.com/lord3nd3r/winamp-linux/releases/tag/v1.5.3). Each distro package uses that system’s Qt. The AppImage is Ubuntu 22.04’s Qt 6.2: one file, no PCM tap.
 
 | Distro | Package | Install |
 |--------|---------|---------|
-| Ubuntu 22.04 | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-ubuntu-22.04.deb) | `sudo apt install ./winamp-1.5.2-ubuntu-22.04.deb` |
-| Ubuntu 24.04 | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-ubuntu-24.04.deb) | `sudo apt install ./winamp-1.5.2-ubuntu-24.04.deb` |
-| Ubuntu Resolute | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-ubuntu-resolute.deb) | `sudo apt install ./winamp-1.5.2-ubuntu-resolute.deb` |
-| Ubuntu 26.10 | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-ubuntu-stonking.deb) | `sudo apt install ./winamp-1.5.2-ubuntu-stonking.deb` |
-| Debian Bookworm | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-debian-bookworm.deb) | `sudo apt install ./winamp-1.5.2-debian-bookworm.deb` |
-| Debian Trixie | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-debian-trixie.deb) | `sudo apt install ./winamp-1.5.2-debian-trixie.deb` |
-| Fedora 43 | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-fedora-43.rpm) | `sudo dnf install ./winamp-1.5.2-fedora-43.rpm` |
-| Fedora 44 | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-fedora-44.rpm) | `sudo dnf install ./winamp-1.5.2-fedora-44.rpm` |
-| Fedora 45 | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-fedora45.rpm) | `sudo dnf install ./winamp-1.5.2-fedora45.rpm` |
-| openSUSE Tumbleweed | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-opensuse-tumbleweed.rpm) | `sudo zypper install ./winamp-1.5.2-opensuse-tumbleweed.rpm` |
-| Arch Linux | [pkg](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/winamp-1.5.2-arch.pkg.tar.zst) | `sudo pacman -U winamp-1.5.2-arch.pkg.tar.zst` |
-| AppImage | [AppImage](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.2/Winamp-1.5.2-x86_64.AppImage) | `chmod +x Winamp-1.5.2-x86_64.AppImage && ./Winamp-1.5.2-x86_64.AppImage` |
+| Ubuntu 22.04 | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-ubuntu-22.04.deb) | `sudo apt install ./winamp-1.5.3-ubuntu-22.04.deb` |
+| Ubuntu 24.04 | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-ubuntu-24.04.deb) | `sudo apt install ./winamp-1.5.3-ubuntu-24.04.deb` |
+| Ubuntu Resolute | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-ubuntu-resolute.deb) | `sudo apt install ./winamp-1.5.3-ubuntu-resolute.deb` |
+| Ubuntu 26.10 | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-ubuntu-stonking.deb) | `sudo apt install ./winamp-1.5.3-ubuntu-stonking.deb` |
+| Debian Bookworm | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-debian-bookworm.deb) | `sudo apt install ./winamp-1.5.3-debian-bookworm.deb` |
+| Debian Trixie | [deb](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-debian-trixie.deb) | `sudo apt install ./winamp-1.5.3-debian-trixie.deb` |
+| Fedora 43 | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-fedora-43.rpm) | `sudo dnf install ./winamp-1.5.3-fedora-43.rpm` |
+| Fedora 44 | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-fedora-44.rpm) | `sudo dnf install ./winamp-1.5.3-fedora-44.rpm` |
+| Fedora 45 | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-fedora45.rpm) | `sudo dnf install ./winamp-1.5.3-fedora45.rpm` |
+| openSUSE Tumbleweed | [rpm](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-opensuse-tumbleweed.rpm) | `sudo zypper install ./winamp-1.5.3-opensuse-tumbleweed.rpm` |
+| Arch Linux | [pkg](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/winamp-1.5.3-arch.pkg.tar.zst) | `sudo pacman -U winamp-1.5.3-arch.pkg.tar.zst` |
+| AppImage | [AppImage](https://github.com/lord3nd3r/winamp-linux/releases/download/v1.5.3/Winamp-1.5.3-x86_64.AppImage) | `chmod +x Winamp-1.5.3-x86_64.AppImage && ./Winamp-1.5.3-x86_64.AppImage` |
 
-Matching `.tar.gz` files (and the AppImage `.zsync`) sit on the same release. No FUSE: `APPIMAGE_EXTRACT_AND_RUN=1 ./Winamp-1.5.2-x86_64.AppImage`.
+Matching `.tar.gz` files (and the AppImage `.zsync`) sit on the same release. No FUSE: `APPIMAGE_EXTRACT_AND_RUN=1 ./Winamp-1.5.3-x86_64.AppImage`.
 
 Arch needs Extra’s **`projectm` 3.1.12**, which the package depends on. Do not swap in `libprojectm` 4.x.
 

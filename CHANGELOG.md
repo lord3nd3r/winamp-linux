@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 Entries come from the published GitHub release notes and the commits between tags.
 Release package text that only repeats the distro matrix is summarized, not copied in full.
 
+## [1.5.3] - 2026-12-26
+
+### Added
+
+- Native chiptune and tracker playback. Tracker modules (`.mod`, `.xm`, `.s3m`, `.it` and more) play through `libopenmpt`, console and VGM chiptunes (`.nsf`, `.spc`, `.gbs`, `.vgm` and more) through `libgme`, and Commodore 64 SID tunes (`.sid`, `.psid`, `.rsid`) through `libsidplayfp`. Rendered audio runs through the EQ, balance and visualizers. Each decoder is optional at build time.
+
+### Fixed
+
+- The Media Library window now draws Winamp's generic window frame from `GEN.BMP` (title bar, close button, borders and resize grip) instead of the raw sprite sheet, and follows the active skin.
+
 ## [1.5.2] - 2026-12-22
 
 ### Added
@@ -250,6 +260,7 @@ First beta. Pre-release. Packages: `.deb` (Debian / Ubuntu / Mint), `.rpm` (Fedo
 - Some plugins are not ported.
 - A Windows build was planned via CI and is not part of this release.
 
+[1.5.3]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.2...v1.5.3
 [1.5.2]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.1...v1.5.2
 [1.5.1]: https://github.com/lord3nd3r/winamp-linux/compare/v1.5.0...v1.5.1
 [1.5.0]: https://github.com/lord3nd3r/winamp-linux/compare/v1.4.0...v1.5.0

@@ -96,7 +96,7 @@ winamp [options] [files-directories-or-URLs...]
 | Argument | Behavior |
 |----------|----------|
 | `-h` / `--help` | Print usage and exit |
-| `--version` | Print `Winamp 1.5.2` and exit |
+| `--version` | Print `Winamp 1.5.3` and exit |
 | *file* or *URL* | Append to the playlist and play the first new row unless `--enqueue` is set |
 | *directory* | Scan and add the folder asynchronously |
 | `-enqueue` / `--enqueue` | Add only; do not auto-start playback |

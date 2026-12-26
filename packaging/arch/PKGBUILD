@@ -1,6 +1,6 @@
 # Maintainer: Kristopher Craig <lord3nd3r@users.noreply.github.com>
 pkgname=winamp
-pkgver=1.5.2
+pkgver=1.5.3
 pkgrel=1
 pkgdesc='Classic Winamp media player for Linux'
 arch=('x86_64')
