@@ -131,8 +131,8 @@ public:
         chiptunePlayer->pcmProcessor = [this](float *samples, int frames, int sampleRate) {
             processChiptunePcm(samples, frames, sampleRate);
         };
-        connect(chiptunePlayer, &Chiptune::Player::playbackStateChanged,
-                this, [this](QMediaPlayer::PlaybackState state) {
+        connect(chiptunePlayer, &Chiptune::Player::playStateChanged,
+                this, [this](PlaybackState state) {
             if (state != QMediaPlayer::PlayingState) {
                 memset(spectrumData, 0, sizeof(spectrumData));
                 memset(oscData, 0, sizeof(oscData));
@@ -164,7 +164,7 @@ public:
         mprisPlayer->playbackStatusOverride = [this]() -> QString {
             if (!chiptuneActive || !chiptunePlayer)
                 return {};
-            switch (chiptunePlayer->playbackState()) {
+            switch (chiptunePlayer->playState()) {
                 case QMediaPlayer::PlayingState: return QStringLiteral("Playing");
                 case QMediaPlayer::PausedState: return QStringLiteral("Paused");
                 default: return QStringLiteral("Stopped");
@@ -463,9 +463,9 @@ public slots:
     QMediaPlayer *getPlayer() { return player; }
     PlaylistWindow *getPlaylistWindow() { return playlistWindow; }
 
-    QMediaPlayer::PlaybackState currentPlaybackState() const {
+    PlaybackState currentPlaybackState() const {
         if (chiptuneActive && chiptunePlayer)
-            return chiptunePlayer->playbackState();
+            return chiptunePlayer->playState();
         return player ? player->playbackState() : QMediaPlayer::StoppedState;
     }
 
@@ -934,7 +934,7 @@ public:
         if (!samples || frames <= 0 || sampleRate <= 0)
             return;
         constexpr int ch = Chiptune::kChannels;
-        if (chiptunePlayer && chiptunePlayer->playbackState() == QMediaPlayer::PlayingState)
+        if (chiptunePlayer && chiptunePlayer->playState() == QMediaPlayer::PlayingState)
             updateMetersFloat(samples, ch, frames);
 
         const bool eqOn = eqWindow && eqWindow->isEnabled();

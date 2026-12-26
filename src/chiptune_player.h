@@ -1,6 +1,7 @@
 // chiptune_player.h — Native chiptune and tracker playback (libopenmpt, libgme, libsidplayfp)
 #pragma once
 
+#include <cstdint>
 #include <functional>
 #include <memory>
 
@@ -9,6 +10,7 @@
 #include <QString>
 #include <QStringList>
 #include <QVector>
+#include <QtGlobal>
 
 class QTimer;
 class QIODevice;
@@ -16,6 +18,13 @@ class QIODevice;
 class QAudioSink;
 #else
 class QAudioOutput;
+#endif
+
+// Qt 5 calls the playback state enum QMediaPlayer::State; Qt 6 renamed it.
+#if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+using PlaybackState = QMediaPlayer::PlaybackState;
+#else
+using PlaybackState = QMediaPlayer::State;
 #endif
 
 namespace Chiptune {
@@ -95,6 +104,9 @@ public:
 
 private:
     struct Impl;
+#if defined(WINAMP_HAVE_SIDPLAYFP)
+    friend uint_least32_t renderSidSamples(Decoder::Impl *impl, short *out, uint_least32_t sampleCount);
+#endif
     std::unique_ptr<Impl> m_impl;
     Metadata m_meta;
     qint64 m_durationMs = 0;
@@ -121,7 +133,7 @@ public:
     bool seek(qint64 positionMs);
 
     bool isLoaded() const { return m_decoder.isOpen(); }
-    QMediaPlayer::PlaybackState playbackState() const { return m_state; }
+    PlaybackState playState() const { return m_state; }
     qint64 duration() const { return m_decoder.durationMs(); }
     qint64 position() const { return m_decoder.positionMs(); }
     const Metadata &metadata() const { return m_decoder.metadata(); }
@@ -132,21 +144,21 @@ public:
     std::function<void(float *interleavedStereo, int frames, int sampleRate)> pcmProcessor;
 
 signals:
-    void playbackStateChanged(QMediaPlayer::PlaybackState state);
+    void playStateChanged(PlaybackState state);
     void positionChanged(qint64 positionMs);
     void durationChanged(qint64 durationMs);
     void trackFinished();
     void errorOccurred(const QString &message);
 
 private:
-    void setState(QMediaPlayer::PlaybackState state);
+    void setState(PlaybackState state);
     bool ensureAudioOutput(QString *errorOut = nullptr);
     void destroyAudioOutput();
     void pumpAudio();
 
     Decoder m_decoder;
     QString m_path;
-    QMediaPlayer::PlaybackState m_state = QMediaPlayer::StoppedState;
+    PlaybackState m_state = QMediaPlayer::StoppedState;
     QTimer *m_pumpTimer = nullptr;
     QIODevice *m_audioDevice = nullptr;
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)

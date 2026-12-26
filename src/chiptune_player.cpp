@@ -37,6 +37,16 @@
 #include <sidplayfp/sidplayfp.h>
 #endif
 
+#if defined(WINAMP_HAVE_SIDPLAYFP)
+#include <sidplayfp/sidversion.h>
+// libsidplayfp 3.x dropped the buffer-filling play(), SidConfig::playback,
+// SidInfo::maxsids() and ReSIDfpBuilder::create(n)/getStatus(). It renders with
+// play(cycles) followed by mix().
+#if defined(LIBSIDPLAYFP_VERSION_MAJ) && LIBSIDPLAYFP_VERSION_MAJ >= 3
+#define WINAMP_SIDPLAYFP_V3 1
+#endif
+#endif
+
 namespace Chiptune {
 
 namespace {
@@ -344,6 +354,10 @@ struct Decoder::Impl {
     QByteArray basicRom;
     QByteArray chargenRom;
     std::vector<short> sidScratch;
+#if defined(WINAMP_SIDPLAYFP_V3)
+    std::vector<short> sidMixed;   // stereo samples mixed but not yet delivered
+    size_t sidMixedPos = 0;
+#endif
 #endif
 
     void reset() {
@@ -368,6 +382,10 @@ struct Decoder::Impl {
         sidTune.reset();
         sidBuilder.reset();
         sidScratch.clear();
+#if defined(WINAMP_SIDPLAYFP_V3)
+        sidMixed.clear();
+        sidMixedPos = 0;
+#endif
 #endif
         backend = Backend::None;
     }
@@ -547,6 +565,7 @@ bool Decoder::open(const QString &path, QString *errorOut) {
             m_impl->chargenRom.isEmpty() ? nullptr : reinterpret_cast<const uint8_t *>(m_impl->chargenRom.constData()));
 
         auto builder = std::make_unique<ReSIDfpBuilder>("WinampReSIDfp");
+#if !defined(WINAMP_SIDPLAYFP_V3)
         const unsigned int maxSids = engine->info().maxsids();
         builder->create(maxSids > 0 ? maxSids : 2);
         if (!builder->getStatus()) {
@@ -554,10 +573,13 @@ bool Decoder::open(const QString &path, QString *errorOut) {
                 *errorOut = cleanTrimmedUtf8(builder->error());
             return false;
         }
+#endif
 
         SidConfig cfg;
         cfg.frequency = kSampleRate;
+#if !defined(WINAMP_SIDPLAYFP_V3)
         cfg.playback = SidConfig::STEREO;
+#endif
         cfg.samplingMethod = SidConfig::INTERPOLATE;
         cfg.sidEmulation = builder.get();
         if (!engine->config(cfg)) {
@@ -570,6 +592,11 @@ bool Decoder::open(const QString &path, QString *errorOut) {
                 *errorOut = cleanTrimmedUtf8(engine->error());
             return false;
         }
+#if defined(WINAMP_SIDPLAYFP_V3)
+        engine->initMixer(true);
+        m_impl->sidMixed.clear();
+        m_impl->sidMixedPos = 0;
+#endif
 
         m_meta = Metadata{};
         m_meta.valid = true;
@@ -605,6 +632,52 @@ bool Decoder::open(const QString &path, QString *errorOut) {
 
     return false;
 }
+
+#if defined(WINAMP_HAVE_SIDPLAYFP)
+// Renders up to sampleCount interleaved stereo 16-bit samples into out.
+// Returns the number of samples produced (a multiple of kChannels).
+uint_least32_t renderSidSamples(Decoder::Impl *impl, short *out, uint_least32_t sampleCount) {
+#if defined(WINAMP_SIDPLAYFP_V3)
+    uint_least32_t filled = 0;
+    int guard = 0;
+    while (filled < sampleCount && guard < 10000) {
+        ++guard;
+        if (impl->sidMixedPos >= impl->sidMixed.size()) {
+            impl->sidMixed.clear();
+            impl->sidMixedPos = 0;
+            // ~5 ms of C64 cycles per emulation step.
+            const int produced = impl->sidEngine->play(5000);
+            if (produced <= 0)
+                break;
+            std::vector<short> mixed(static_cast<size_t>(produced) * kChannels * 2 + 64);
+            const unsigned int n = impl->sidEngine->mix(mixed.data(), static_cast<unsigned int>(produced));
+            if (n == 0)
+                continue;
+            mixed.resize(n);
+            impl->sidMixed.swap(mixed);
+        }
+        const size_t avail = impl->sidMixed.size() - impl->sidMixedPos;
+        const size_t want = std::min<size_t>(avail, sampleCount - filled);
+        std::copy(impl->sidMixed.begin() + static_cast<std::ptrdiff_t>(impl->sidMixedPos),
+                  impl->sidMixed.begin() + static_cast<std::ptrdiff_t>(impl->sidMixedPos + want),
+                  out + filled);
+        impl->sidMixedPos += want;
+        filled += static_cast<uint_least32_t>(want);
+    }
+    return filled - (filled % kChannels);
+#else
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
+#endif
+    const uint_least32_t produced = impl->sidEngine->play(out, sampleCount);
+#if defined(__GNUC__) || defined(__clang__)
+#pragma GCC diagnostic pop
+#endif
+    return produced;
+#endif
+}
+#endif
 
 void Decoder::close() {
     if (m_impl)
@@ -678,15 +751,8 @@ int Decoder::readFrames(float *interleavedOut, int maxFrames) {
         const size_t sampleCount = static_cast<size_t>(framesToRead) * kChannels;
         if (m_impl->sidScratch.size() < sampleCount)
             m_impl->sidScratch.resize(sampleCount);
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-        const uint_least32_t produced = m_impl->sidEngine->play(
-            m_impl->sidScratch.data(), static_cast<uint_least32_t>(sampleCount));
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
+        const uint_least32_t produced = renderSidSamples(
+            m_impl.get(), m_impl->sidScratch.data(), static_cast<uint_least32_t>(sampleCount));
         rendered = static_cast<int>(produced / kChannels);
         constexpr float kScale = 1.0f / 32768.0f;
         const size_t actualSamples = static_cast<size_t>(rendered) * kChannels;
@@ -753,6 +819,11 @@ bool Decoder::seekMs(qint64 targetMs) {
         if (targetFrames < m_renderedFrames) {
             if (!m_impl->sidEngine->load(m_impl->sidTune.get()))
                 return false;
+#if defined(WINAMP_SIDPLAYFP_V3)
+            m_impl->sidEngine->initMixer(true);
+            m_impl->sidMixed.clear();
+            m_impl->sidMixedPos = 0;
+#endif
             m_renderedFrames = 0;
         }
         qint64 toSkip = targetFrames - m_renderedFrames;
@@ -761,15 +832,8 @@ bool Decoder::seekMs(qint64 targetMs) {
             m_impl->sidScratch.resize(static_cast<size_t>(kSkipChunkFrames * kChannels));
         while (toSkip > 0) {
             const int chunk = static_cast<int>(std::min<qint64>(toSkip, kSkipChunkFrames));
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic push
-#pragma GCC diagnostic ignored "-Wdeprecated-declarations"
-#endif
-            const uint_least32_t produced = m_impl->sidEngine->play(
-                m_impl->sidScratch.data(), static_cast<uint_least32_t>(chunk * kChannels));
-#if defined(__GNUC__) || defined(__clang__)
-#pragma GCC diagnostic pop
-#endif
+            const uint_least32_t produced = renderSidSamples(
+                m_impl.get(), m_impl->sidScratch.data(), static_cast<uint_least32_t>(chunk * kChannels));
             const int gotFrames = static_cast<int>(produced / kChannels);
             if (gotFrames <= 0)
                 break;
@@ -783,6 +847,8 @@ bool Decoder::seekMs(qint64 targetMs) {
 
     return false;
 }
+
+
 
 // ============================================================================
 // Player
@@ -798,11 +864,11 @@ Player::~Player() {
     unload();
 }
 
-void Player::setState(QMediaPlayer::PlaybackState state) {
+void Player::setState(PlaybackState state) {
     if (m_state == state)
         return;
     m_state = state;
-    emit playbackStateChanged(m_state);
+    emit playStateChanged(m_state);
 }
 
 bool Player::load(const QString &path, QString *errorOut) {

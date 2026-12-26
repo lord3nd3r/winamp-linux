@@ -225,8 +225,8 @@ static inline void eq10_processf(eq10_t *eq, float *buf, float *outbuf, int sz, 
 }
 
 // Spectrum analyzer FFT. Inline so playback_tests, which compile
-// WinampWindow without main.cpp, still link on Qt 6.8+.
-#if defined(QT_VERSION_CHECK) && QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+// WinampWindow without main.cpp, still link. Used on every Qt version
+// by the chiptune visualizer path.
 #ifndef M_PI
 #define M_PI 3.14159265358979323846
 #endif
@@ -264,4 +264,3 @@ inline void fft512(const float *input, float *magnitudes) {
     for (int i = 0; i < N / 2; i++)
         magnitudes[i] = sqrtf(re[i] * re[i] + im[i] * im[i]);
 }
-#endif
