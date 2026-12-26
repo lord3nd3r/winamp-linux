@@ -1,5 +1,6 @@
 // tag_metadata.cpp — TagLib read/write for classic Winamp 2.x ID3 workflow
 #include "tag_metadata.h"
+#include "chiptune_player.h"
 
 #include <QFileInfo>
 #include <QFile>
@@ -269,7 +270,19 @@ bool isKnownAudioFile(const QString &filePath) {
 
 MediaTags readTags(const QString &filePath) {
     MediaTags out;
-    if (!canTagFile(filePath) || isVideoContainer(filePath) || !isKnownAudioFile(filePath))
+    if (!canTagFile(filePath) || isVideoContainer(filePath))
+        return out;
+    if (Chiptune::isChiptuneFile(filePath)) {
+        const Chiptune::Metadata meta = Chiptune::probeMetadata(filePath);
+        if (meta.valid) {
+            out.valid = true;
+            out.title = meta.title;
+            out.artist = meta.artist;
+            out.album = meta.album;
+        }
+        return out;
+    }
+    if (!isKnownAudioFile(filePath))
         return out;
 
     const QByteArray pathUtf8 = QFile::encodeName(filePath);
@@ -302,6 +315,11 @@ bool writeTags(const QString &filePath, const MediaTags &tags, QString *errorOut
         return false;
     }
 
+    if (Chiptune::isChiptuneFile(filePath)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Tag editing is not supported for chiptune/tracker files.");
+        return false;
+    }
     if (isVideoContainer(filePath) || !isKnownAudioFile(filePath)) {
         if (errorOut)
             *errorOut = QStringLiteral("Unsupported or unreadable audio format.");
@@ -353,6 +371,11 @@ bool stripTags(const QString &filePath, QString *errorOut) {
         return false;
     }
 
+    if (Chiptune::isChiptuneFile(filePath)) {
+        if (errorOut)
+            *errorOut = QStringLiteral("Tag editing is not supported for chiptune/tracker files.");
+        return false;
+    }
     if (isVideoContainer(filePath) || !isKnownAudioFile(filePath)) {
         if (errorOut)
             *errorOut = QStringLiteral("Unsupported or unreadable audio format.");
@@ -398,7 +421,21 @@ bool stripTags(const QString &filePath, QString *errorOut) {
 
 MediaAudioInfo readAudioInfo(const QString &filePath) {
     MediaAudioInfo info;
-    if (!canTagFile(filePath) || isVideoContainer(filePath) || !isKnownAudioFile(filePath))
+    if (!canTagFile(filePath) || isVideoContainer(filePath))
+        return info;
+    if (Chiptune::isChiptuneFile(filePath)) {
+        const Chiptune::Metadata meta = Chiptune::probeMetadata(filePath);
+        if (meta.valid) {
+            info.valid = true;
+            info.format = meta.format;
+            info.lengthSeconds = static_cast<int>(meta.durationMs / 1000);
+            info.sampleRate = meta.sampleRate;
+            info.channels = meta.channels;
+            info.details = meta.format;
+        }
+        return info;
+    }
+    if (!isKnownAudioFile(filePath))
         return info;
 
     const QByteArray pathUtf8 = QFile::encodeName(filePath);
@@ -431,7 +468,13 @@ MediaAudioInfo readAudioInfo(const QString &filePath) {
 }
 
 qint64 mediaLengthMs(const QString &filePath) {
-    if (!canTagFile(filePath) || isVideoContainer(filePath) || !isKnownAudioFile(filePath))
+    if (!canTagFile(filePath) || isVideoContainer(filePath))
+        return 0;
+    if (Chiptune::isChiptuneFile(filePath)) {
+        const Chiptune::Metadata meta = Chiptune::probeMetadata(filePath);
+        return meta.valid && meta.durationMs > 0 ? meta.durationMs : 0;
+    }
+    if (!isKnownAudioFile(filePath))
         return 0;
 
     const QByteArray pathUtf8 = QFile::encodeName(filePath);

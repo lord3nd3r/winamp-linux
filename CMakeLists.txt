@@ -86,6 +86,8 @@ add_executable(winamp
     src/global_hotkeys.cpp
     src/disc.h
     src/disc.cpp
+    src/chiptune_player.h
+    src/chiptune_player.cpp
 )
 
 # Compiler warnings
@@ -205,6 +207,50 @@ if(BLURAY_FOUND)
 endif()
 winamp_link_disc(winamp PLAIN)
 
+# Chiptune and tracker playback are optional. Each library can be enabled
+# independently; -DENABLE_CHIPTUNE=OFF skips all three.
+option(ENABLE_CHIPTUNE "Look for optional chiptune and tracker libraries (libopenmpt, libgme, libsidplayfp)" ON)
+if(ENABLE_CHIPTUNE)
+    pkg_check_modules(OPENMPT IMPORTED_TARGET libopenmpt)
+    pkg_check_modules(GME IMPORTED_TARGET libgme)
+    pkg_check_modules(SIDPLAYFP IMPORTED_TARGET libsidplayfp)
+endif()
+
+function(winamp_link_chiptune target)
+    set(scope PRIVATE)
+    if(ARGV1 STREQUAL "PLAIN")
+        set(scope "")
+    endif()
+    if(OPENMPT_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::OPENMPT)
+        target_compile_definitions(${target} PRIVATE WINAMP_HAVE_OPENMPT)
+    endif()
+    if(GME_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::GME)
+        target_compile_definitions(${target} PRIVATE WINAMP_HAVE_GME)
+    endif()
+    if(SIDPLAYFP_FOUND)
+        target_link_libraries(${target} ${scope} PkgConfig::SIDPLAYFP)
+        target_compile_definitions(${target} PRIVATE WINAMP_HAVE_SIDPLAYFP)
+    endif()
+endfunction()
+if(OPENMPT_FOUND)
+    message(STATUS "libopenmpt found - tracker module playback enabled (WINAMP_HAVE_OPENMPT)")
+else()
+    message(STATUS "libopenmpt not found - tracker module playback disabled")
+endif()
+if(GME_FOUND)
+    message(STATUS "libgme found - console/VGM chiptune playback enabled (WINAMP_HAVE_GME)")
+else()
+    message(STATUS "libgme not found - console/VGM chiptune playback disabled")
+endif()
+if(SIDPLAYFP_FOUND)
+    message(STATUS "libsidplayfp found - Commodore 64 SID playback enabled (WINAMP_HAVE_SIDPLAYFP)")
+else()
+    message(STATUS "libsidplayfp not found - Commodore 64 SID playback disabled")
+endif()
+winamp_link_chiptune(winamp PLAIN)
+
 configure_file(packaging/linux/winamp.metainfo.xml.in
                packaging/linux/winamp.metainfo.xml
                @ONLY)
@@ -242,6 +288,7 @@ add_executable(playlist_tests
     src/playlist.cpp
     src/cue_sheet.cpp
     src/disc.cpp
+    src/chiptune_player.cpp
     src/equalizer.cpp
     src/preferences.cpp
     src/video.cpp
@@ -264,6 +311,7 @@ if(QT_PACKAGE STREQUAL "Qt6")
     target_link_libraries(playlist_tests PRIVATE Qt6::OpenGLWidgets)
 endif()
 winamp_link_disc(playlist_tests)
+winamp_link_chiptune(playlist_tests)
 add_test(NAME playlist_test COMMAND playlist_tests)
 
 add_executable(playback_tests
@@ -282,6 +330,7 @@ add_executable(playback_tests
     src/cue_sheet.cpp
     src/global_hotkeys.cpp
     src/disc.cpp
+    src/chiptune_player.cpp
 )
 target_link_libraries(playback_tests PRIVATE
     ${QT_PACKAGE}::Core
@@ -309,18 +358,36 @@ if(XCB_FOUND)
     target_link_libraries(playback_tests PRIVATE ${XCB_LIBRARIES})
 endif()
 winamp_link_disc(playback_tests)
+winamp_link_chiptune(playback_tests)
 add_test(NAME playback_test COMMAND playback_tests)
 
 add_executable(tag_metadata_tests
     tests/test_tag_metadata.cpp
     src/tag_metadata.cpp
+    src/chiptune_player.cpp
 )
 target_link_libraries(tag_metadata_tests PRIVATE
     ${QT_PACKAGE}::Core
+    ${QT_PACKAGE}::Multimedia
     ${QT_PACKAGE}::Test
     PkgConfig::TAGLIB
 )
+winamp_link_chiptune(tag_metadata_tests)
 add_test(NAME tag_metadata_test COMMAND tag_metadata_tests)
+
+add_executable(chiptune_tests
+    tests/test_chiptune.cpp
+    src/chiptune_player.cpp
+    src/tag_metadata.cpp
+)
+target_link_libraries(chiptune_tests PRIVATE
+    ${QT_PACKAGE}::Core
+    ${QT_PACKAGE}::Multimedia
+    ${QT_PACKAGE}::Test
+    PkgConfig::TAGLIB
+)
+winamp_link_chiptune(chiptune_tests)
+add_test(NAME chiptune_test COMMAND chiptune_tests)
 
 # CPack Packaging
 # Override from CI with e.g. -DWINAMP_DISTRO_ID=ubuntu-24.04 -DCPACK_GENERATOR="DEB;TGZ"

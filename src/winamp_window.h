@@ -41,6 +41,7 @@
 #include "playlist.h"
 #include "cue_sheet.h"
 #include "disc.h"
+#include "chiptune_player.h"
 #include "global_hotkeys.h"
 #include "equalizer.h"
 #include "video.h"
@@ -126,6 +127,26 @@ public:
             this, &WinampWindow::processAudioBuffer);
     #endif
         
+        chiptunePlayer = new Chiptune::Player(this);
+        chiptunePlayer->pcmProcessor = [this](float *samples, int frames, int sampleRate) {
+            processChiptunePcm(samples, frames, sampleRate);
+        };
+        connect(chiptunePlayer, &Chiptune::Player::playbackStateChanged,
+                this, [this](QMediaPlayer::PlaybackState state) {
+            if (state != QMediaPlayer::PlayingState) {
+                memset(spectrumData, 0, sizeof(spectrumData));
+                memset(oscData, 0, sizeof(oscData));
+                vuData[0] = vuData[1] = 0.0f;
+            }
+#if defined(QT_DBUS_LIB) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+            if (mprisPlayer)
+                mprisPlayer->notifyStateChanged();
+#endif
+            update();
+        });
+        connect(chiptunePlayer, &Chiptune::Player::trackFinished,
+                this, &WinampWindow::onChiptuneTrackFinished);
+
         // System tray icon (matches Windows SYSTRAY.cpp)
         setupSystemTray();
         
@@ -138,7 +159,39 @@ public:
         mprisPlayer->trackPosition = [this] { return trackPositionMs(); };
         mprisPlayer->seekTrack = [this](qint64 ms) { seekTrackMs(ms); };
         mprisPlayer->playTrack = [this] { playOrResume(false); };
+        mprisPlayer->pauseTrack = [this] { pausePlayback(); };
         mprisPlayer->stopTrack = [this] { stopPlayback(); };
+        mprisPlayer->playbackStatusOverride = [this]() -> QString {
+            if (!chiptuneActive || !chiptunePlayer)
+                return {};
+            switch (chiptunePlayer->playbackState()) {
+                case QMediaPlayer::PlayingState: return QStringLiteral("Playing");
+                case QMediaPlayer::PausedState: return QStringLiteral("Paused");
+                default: return QStringLiteral("Stopped");
+            }
+        };
+        mprisPlayer->metadataOverride = [this]() -> QVariantMap {
+            if (!chiptuneActive || !chiptunePlayer || !chiptunePlayer->isLoaded())
+                return {};
+            QVariantMap map;
+            const QUrl url = QUrl::fromLocalFile(currentFile);
+            const QString token = QString::fromLatin1(url.toString().toUtf8().toHex());
+            map[QStringLiteral("mpris:trackid")] = QVariant::fromValue(
+                QDBusObjectPath(QStringLiteral("/org/mpris/MediaPlayer2/Track/") + token));
+            const qint64 durMs = chiptunePlayer->duration();
+            if (durMs > 0)
+                map[QStringLiteral("mpris:length")] = durMs * 1000;
+            const Chiptune::Metadata &cm = chiptunePlayer->metadata();
+            const QString title = !cm.title.isEmpty() ? cm.title : QFileInfo(currentFile).completeBaseName();
+            if (!title.isEmpty())
+                map[QStringLiteral("xesam:title")] = title;
+            if (!cm.artist.isEmpty())
+                map[QStringLiteral("xesam:artist")] = QStringList{cm.artist};
+            if (!cm.album.isEmpty())
+                map[QStringLiteral("xesam:album")] = cm.album;
+            map[QStringLiteral("xesam:url")] = url.toString();
+            return map;
+        };
         QDBusConnection dbus = QDBusConnection::sessionBus();
         dbus.registerObject("/org/mpris/MediaPlayer2", this);
         dbus.registerService("org.mpris.MediaPlayer2.winamp");
@@ -211,11 +264,8 @@ public:
                 QString currentDir = queue.takeFirst();
                 QDir dir(currentDir);
                 
-                // Add audio files
-                QStringList filters;
-                filters << "*.mp3" << "*.flac" << "*.ogg" << "*.wav" << "*.m4a" 
-                       << "*.aac" << "*.wma" << "*.opus" << "*.mp4" << "*.avi" 
-                       << "*.mkv" << "*.mov" << "*.webm";
+                // Add audio/media files
+                QStringList filters = mediaDirectoryFilters();
                 QFileInfoList files = dir.entryInfoList(filters, QDir::Files);
                 for (const QFileInfo &file : files) {
                     playlistWindow->addTrack(file.absoluteFilePath());
@@ -393,8 +443,8 @@ public:
 
 public slots:
     void onPlayFile() {
-        QString file = QFileDialog::getOpenFileName(this, "Open File", QString(), 
-            kAudioFileFilter);
+        QString file = QFileDialog::getOpenFileName(this, "Open File", QString(),
+            audioFileDialogFilter());
         if (!file.isEmpty()) {
             playFile(file);
             RecentFilesManager::instance().addFile(file);
@@ -405,10 +455,27 @@ public slots:
     QMediaPlayer *getPlayer() { return player; }
     PlaylistWindow *getPlaylistWindow() { return playlistWindow; }
 
+    QMediaPlayer::PlaybackState currentPlaybackState() const {
+        if (chiptuneActive && chiptunePlayer)
+            return chiptunePlayer->playbackState();
+        return player ? player->playbackState() : QMediaPlayer::StoppedState;
+    }
+
+    void pausePlayback() {
+        if (chiptuneActive && chiptunePlayer) {
+            chiptunePlayer->pause();
+            return;
+        }
+        if (player)
+            player->pause();
+    }
+
     // Seek bar thumb position: follows the mouse while dragging, else the player.
     // Length and position of the current cue range, or the whole file when
     // the row is not a cue track. seekDragPos is stored in that same range.
     qint64 trackLengthMs() const {
+        if (chiptuneActive && chiptunePlayer)
+            return qMax(qint64(0), chiptunePlayer->duration());
         if (!player)
             return 0;
         const qint64 fileEnd = activeCueEndMs >= 0 ? activeCueEndMs : player->duration();
@@ -422,11 +489,19 @@ public slots:
     }
     void seekTrackMs(qint64 position) {
         const qint64 len = trackLengthMs();
-        if (!player || len <= 0) return;
+        if (len <= 0) return;
         cueAtEnd = false;
-        player->setPosition(activeCueStartMs + qBound(qint64(0), position, len));
+        const qint64 clamped = qBound(qint64(0), position, len);
+        if (chiptuneActive && chiptunePlayer) {
+            chiptunePlayer->seek(clamped);
+            return;
+        }
+        if (!player) return;
+        player->setPosition(activeCueStartMs + clamped);
     }
     qint64 trackPositionMs() const {
+        if (chiptuneActive && chiptunePlayer)
+            return qMax(qint64(0), chiptunePlayer->position());
         if (!player)
             return 0;
         qint64 rel = player->position() - activeCueStartMs;
@@ -438,8 +513,12 @@ public slots:
         return rel;
     }
     void commitSeekDrag() {
-        if (seekDragPos >= 0 && player)
-            player->setPosition(activeCueStartMs + seekDragPos);
+        if (seekDragPos >= 0) {
+            if (chiptuneActive && chiptunePlayer)
+                chiptunePlayer->seek(seekDragPos);
+            else if (player)
+                player->setPosition(activeCueStartMs + seekDragPos);
+        }
         seekDragPos = -1;
     }
     // Classic posbar: 248px track, 29px thumb (219px travel); shade bar: 17px track at
@@ -479,6 +558,10 @@ public slots:
         ++playbackGeneration;
         if (playlistWindow) playlistWindow->cancelFolderAutoplay();
         cueSeekPending = false;
+        if (chiptuneActive && chiptunePlayer) {
+            chiptunePlayer->stop();
+            return;
+        }
         player->stop();
     }
 
@@ -496,6 +579,11 @@ public slots:
         if (currentFile.isEmpty()) {
             if (promptIfEmpty) openFile();
             else if (playlistWindow && playlistWindow->trackCount()) playlistWindow->playCurrentTrack();
+        } else if (chiptuneActive && chiptunePlayer) {
+            if (!chiptunePlayer->isLoaded())
+                playTrack(currentFile);
+            else
+                chiptunePlayer->play();
         } else if (waSource(player).isEmpty()) playTrack(currentFile);
         else {
             if (cueAtEnd || player->playbackState() == QMediaPlayer::StoppedState) {
@@ -792,6 +880,99 @@ public:
     int modernHit(QPoint pos) const;
     void modernSlide(const SkinControl &c, QPoint pos);
     void modernAction(SkinControl c, QPoint pos);
+
+    void updateMetersFloat(const float *interleaved, int channels, int sampleCount) {
+        const int n = qMin(sampleCount, 512);
+        if (!interleaved || n <= 0 || channels <= 0)
+            return;
+        float fftInput[512] = {};
+        float lSum = 0.0f, rSum = 0.0f;
+        for (int i = 0; i < n; ++i) {
+            const float l = interleaved[i * channels];
+            const float r = channels > 1 ? interleaved[i * channels + 1] : l;
+            fftInput[i] = l;
+            if (i < 75)
+                oscData[i] = l;
+            lSum += l * l;
+            rSum += r * r;
+        }
+        vuData[0] = sqrtf(lSum / n) * 3.0f;
+        vuData[1] = sqrtf(rSum / n) * 3.0f;
+
+        float magnitudes[256];
+        fft512(fftInput, magnitudes);
+
+        static const int sa_bins[spectrumBands + 1] = {
+            1, 2, 3, 4, 6, 8, 11, 15, 21, 29,
+            40, 54, 74, 101, 137, 187, 208, 230, 245, 256
+        };
+        for (int i = 0; i < spectrumBands; ++i) {
+            float maxVal = 0.0f;
+            for (int j = sa_bins[i]; j < sa_bins[i + 1]; ++j)
+                if (magnitudes[j] > maxVal)
+                    maxVal = magnitudes[j];
+            float db = 0.0f;
+            if (maxVal > 0.001f)
+                db = log10f(1.0f + maxVal * 5.0f) / log10f(1.0f + 5.0f * 50.0f);
+            spectrumData[i] = qBound(0.0f, db, 1.0f);
+        }
+        if (milkdropWindow && milkdropWindow->isVisible())
+            milkdropWindow->feedPCMFloat(interleaved, sampleCount, channels);
+    }
+
+    void processChiptunePcm(float *samples, int frames, int sampleRate) {
+        if (!samples || frames <= 0 || sampleRate <= 0)
+            return;
+        constexpr int ch = Chiptune::kChannels;
+        if (chiptunePlayer && chiptunePlayer->playbackState() == QMediaPlayer::PlayingState)
+            updateMetersFloat(samples, ch, frames);
+
+        const bool eqOn = eqWindow && eqWindow->isEnabled();
+        if (eqOn) {
+            if (!chiptuneEqReady || chiptuneEqSampleRate != sampleRate) {
+                eq10_setup(chiptuneEqState, ch, static_cast<double>(sampleRate));
+                chiptuneEqSampleRate = sampleRate;
+                chiptuneEqReady = true;
+            }
+            const int totalSamples = frames * ch;
+            if (eqDspOutBuf.size() < totalSamples)
+                eqDspOutBuf.resize(totalSamples);
+            const float preampGain = eq_preamp_table[qBound(0, 63 - eqWindow->getPreampValue(), 63)];
+            for (int i = 0; i < totalSamples; ++i)
+                samples[i] *= preampGain;
+            for (int b = 0; b < 10; ++b)
+                eq10_setgain(chiptuneEqState, ch, b, eq10_valtodb(eqWindow->getBandValue(b)));
+            for (int c = 0; c < ch; ++c)
+                eq10_processf(&chiptuneEqState[c], samples, eqDspOutBuf.data(), frames, c, ch);
+            memcpy(samples, eqDspOutBuf.constData(), static_cast<size_t>(totalSamples) * sizeof(float));
+        } else {
+            chiptuneEqReady = false;
+        }
+
+        const PlaybackOutputGain gain = playbackOutputGain(volume, balance);
+        const float fade = crossfadeOutGain;
+        for (int i = 0; i < frames; ++i) {
+            samples[i * 2 + 0] *= gain.left * fade;
+            samples[i * 2 + 1] *= gain.right * fade;
+        }
+    }
+
+    void onChiptuneTrackFinished() {
+        if (retiring || !chiptuneActive)
+            return;
+        if (stopAfterCurrent) {
+            stopAfterCurrent = false;
+            stopPlayback();
+            update();
+            return;
+        }
+        if (repeatOn && repeatTrack && chiptunePlayer) {
+            chiptunePlayer->seek(0);
+            chiptunePlayer->play();
+            return;
+        }
+        playNext();
+    }
 
 #if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
     void updateMeters(const QAudioBuffer &buffer, int channels, int sampleCount) {
@@ -1388,11 +1569,11 @@ protected:
         // then 3px status lights: 36 = green (playing), 39 = red (buffering).
         // Playing draws the light at (24,28) and the arrow (minus its first column) at 27.
         if (!bmp.playpaus.isNull()) {
-            auto state = player->playbackState();
+            auto state = currentPlaybackState();
             if (state == QMediaPlayer::PlayingState) {
-                auto ms = player->mediaStatus();
-                bool buffering = ms == QMediaPlayer::LoadingMedia || ms == QMediaPlayer::BufferingMedia
-                              || ms == QMediaPlayer::StalledMedia;
+                auto ms = chiptuneActive ? QMediaPlayer::BufferedMedia : player->mediaStatus();
+                bool buffering = !chiptuneActive && (ms == QMediaPlayer::LoadingMedia || ms == QMediaPlayer::BufferingMedia
+                              || ms == QMediaPlayer::StalledMedia);
                 p.drawPixmap(24, 28, bmp.playpaus, buffering ? 39 : 36, 0, 3, 9);
                 p.drawPixmap(27, 28, bmp.playpaus, 1, 0, 8, 9);
             } else {
@@ -1498,7 +1679,7 @@ protected:
 
         // kbps display at (111, 43) — 3 chars using text.bmp 5x6 font
         // khz display at (156, 43) — 2 chars using text.bmp 5x6 font
-        if (!bmp.text.isNull() && player->playbackState() != QMediaPlayer::StoppedState) {
+        if (!bmp.text.isNull() && currentPlaybackState() != QMediaPlayer::StoppedState) {
             auto drawSmallChar = [&](int dx, int dy, QChar ch) {
                 QPoint cp = ::getTextCharPos(ch);
                 if (cp.x() >= 0)
@@ -1523,7 +1704,7 @@ protected:
             // monoster.bmp: stereo on (0,0) / off (0,12), mono on (29,0) / off (29,12)
             bool isStereo = (mediaChannels >= 2);
             bool isMono = (mediaChannels == 1);
-            bool playing = (player->playbackState() != QMediaPlayer::StoppedState);
+            bool playing = (currentPlaybackState() != QMediaPlayer::StoppedState);
             p.drawPixmap(212, 41, bmp.monoster, 29, (playing && isMono) ? 0 : 12, 27, 12);
             p.drawPixmap(239, 41, bmp.monoster, 0, (playing && isStereo) ? 0 : 12, 29, 12);
         }
@@ -1590,7 +1771,7 @@ protected:
         }
 
         // Visualization area: (24,43) to (99,59) — 75x16
-        if (visMode != 0 && player->playbackState() != QMediaPlayer::PlayingState)
+        if (visMode != 0 && currentPlaybackState() != QMediaPlayer::PlayingState)
             drawVisBackground(p, 24, 43, 75, 16);
         else if (visMode == 1) drawSpectrumAnalyzer(p);
         else if (visMode == 2) drawOscilloscope(p);
@@ -1616,9 +1797,9 @@ protected:
     // time in text.bmp glyphs (127..156,4) and position slider (226,4 17x7).
     void drawShadeInfo(QPainter &p) {
         auto &bmp = WinampBitmaps::instance();
-        if (player->playbackState() == QMediaPlayer::StoppedState) return;
+        if (currentPlaybackState() == QMediaPlayer::StoppedState) return;
 
-        if (visMode != 0 && player->playbackState() == QMediaPlayer::PlayingState) {
+        if (visMode != 0 && currentPlaybackState() == QMediaPlayer::PlayingState) {
             for (int i = 0; i < spectrumBands; i++) {                   // 19 bars, 1px wide + 1px gap
                 int h = qBound(0, (int)(spectrumData[i] * 5.0f), 5);
                 if (h > 0) p.fillRect(79 + i * 2, 10 - h, 1, h, visColors[17 - h * 3]);
@@ -1789,8 +1970,8 @@ protected:
         
         switch (event->key()) {
             case Qt::Key_Space:
-                if (player->playbackState() == QMediaPlayer::PlayingState)
-                    player->pause();
+                if (currentPlaybackState() == QMediaPlayer::PlayingState)
+                    pausePlayback();
                 else if (!currentFile.isEmpty())
                     playOrResume();
                 else
@@ -1802,7 +1983,7 @@ protected:
                 }
                 break;
             case Qt::Key_C:
-                player->pause();
+                pausePlayback();
                 break;
             case Qt::Key_Z:
                 playPrevious();
@@ -1843,8 +2024,7 @@ protected:
                         } else {
                             jumpMs = timeStr.toInt() * 1000;
                         }
-                        const qint64 len = trackLengthMs();
-                        player->setPosition(activeCueStartMs + qBound(qint64(0), jumpMs, len > 0 ? len : jumpMs));
+                        seekTrackMs(jumpMs);
                     }
                 } else {
                     // J = Jump to file (classic Winamp)
@@ -1887,11 +2067,10 @@ protected:
                 }
                 break;
             case Qt::Key_Left:
-                player->setPosition(qMax(activeCueStartMs, player->position() - 5000));
+                seekTrackMs(qMax(qint64(0), trackPositionMs() - 5000));
                 break;
             case Qt::Key_Right:
-                player->setPosition(qMin(activeCueEndMs >= 0 ? activeCueEndMs : player->duration(),
-                                         player->position() + 5000));
+                seekTrackMs(trackPositionMs() + 5000);
                 break;
             case Qt::Key_Up:
                 volume = qMin(255, volume + 10);
@@ -2118,8 +2297,7 @@ protected:
                 } else {
                     jumpMs = timeStr.toInt() * 1000;
                 }
-                const qint64 len = trackLengthMs();
-                player->setPosition(activeCueStartMs + qBound(qint64(0), jumpMs, len > 0 ? len : jumpMs));
+                seekTrackMs(jumpMs);
             }
         }
         else if (sel == jumpFileAct) onJumpToFile();
@@ -2543,7 +2721,7 @@ protected:
                     case 1:                                          // Play
                         playOrResume();
                         break;
-                    case 2: fadeThenExecute([this]() { player->pause(); }); break;  // Pause
+                    case 2: fadeThenExecute([this]() { pausePlayback(); }); break;  // Pause
                     case 3: fadeThenExecute([this]() { stopPlayback(); }); break;   // Stop
                     case 4: {                                        // Next
                         playNext();
@@ -2574,7 +2752,7 @@ protected:
     
     void openFile() {
         QString fileName = QFileDialog::getOpenFileName(this, "Open Audio File", "",
-            kAudioFileFilter);
+            audioFileDialogFilter());
         if (!fileName.isEmpty()) {
             if (isCuePath(fileName) || !matchingCueForAudio(fileName).isEmpty() || isPlaylistPath(fileName)) {
                 playFile(fileName);
@@ -2603,9 +2781,7 @@ protected:
                     if (fi.isDir()) {
                         // Add all audio files from directory
                         QDir dir(path);
-                        QStringList filters = {"*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a", "*.aac",
-                                               "*.avi", "*.mkv", "*.mp4", "*.m4v", "*.webm", "*.mov",
-                                               "*.mpg", "*.mpeg", "*.wmv", "*.ogv"};
+                        QStringList filters = mediaDirectoryFilters();
                         QStringList files = dir.entryList(filters, QDir::Files, QDir::Name);
                         for (const QString &f : files)
                             playlistWindow->addTrack(dir.absoluteFilePath(f));
@@ -2880,7 +3056,7 @@ protected:
         if (index < 0 || !playlistWindow) return {};
         const QString file = playlistWindow->trackAt(index);
         const int current = playlistWindow->playingTrackIndex();
-        if (file.isEmpty() || isDiscLocation(file) ||
+        if (file.isEmpty() || isDiscLocation(file) || Chiptune::isChiptuneFile(file) || chiptuneActive ||
             (current >= 0 && isDiscLocation(playlistWindow->trackAt(current)))) return {};
         if (isRemoteMediaLocation(file)) return QUrl::fromUserInput(file);
         return QFile::exists(file) ? QUrl::fromLocalFile(file) : QUrl();
@@ -2911,6 +3087,11 @@ public:
         cancelFade();
         cancelCrossfade();
         if (playlistWindow) playlistWindow->cancelFolderAutoplay();
+        if (chiptunePlayer && (chiptuneActive || chiptunePlayer->isLoaded())) {
+            chiptunePlayer->unload();
+            chiptuneActive = false;
+        }
+        chiptuneEqReady = false;
         activeCueStartMs = 0;
         activeCueEndMs = -1;
         cueAtEnd = cueSeekPending = false;
@@ -2953,6 +3134,51 @@ public:
             mediaBitrate = 0;
             mediaSampleRate = 0;
             mediaChannels = 0;
+            if (Chiptune::isChiptuneFile(fileName) && chiptunePlayer) {
+                routeVideoWindow(fileName);
+                if (player) {
+                    player->stop();
+                    waSetSource(player, QUrl());
+                }
+                if (nextPlayer) {
+                    nextPlayer->stop();
+                    waSetSource(nextPlayer, QUrl());
+                }
+#if QT_VERSION >= QT_VERSION_CHECK(6, 8, 0)
+                if (eqDspActive)
+                    releaseDspOutput();
+#endif
+                QString err;
+                if (!chiptunePlayer->load(fileName, &err)) {
+                    qWarning() << "Chiptune load failed:" << fileName << err;
+                    metaTitle = QFileInfo(fileName).completeBaseName();
+                    update();
+                    return;
+                }
+                chiptuneActive = true;
+                const Chiptune::Metadata &cm = chiptunePlayer->metadata();
+                mediaSampleRate = cm.sampleRate / 1000;
+                mediaChannels = cm.channels;
+                mediaBitrate = 0;
+                metaTitle = TagMetadata::displayTitle(fileName);
+                if (videoWindow)
+                    videoWindow->setStatusText(metaTitle);
+                if (eqWindow && eqWindow->isAutoEnabled())
+                    eqWindow->autoLoadPreset(fileName);
+                chiptunePlayer->play();
+                RecentFilesManager::instance().addFile(fileName);
+                updateTrayTooltip();
+#if defined(QT_DBUS_LIB) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
+                if (mprisPlayer)
+                    mprisPlayer->notifyStateChanged();
+#endif
+                update();
+                if (showSongNotifications && trayIcon) {
+                    QString title = metaTitle.isEmpty() ? QFileInfo(fileName).completeBaseName() : metaTitle;
+                    trayIcon->showMessage("Winamp", title, QSystemTrayIcon::Information, 3000);
+                }
+                return;
+            }
             // TagLib first (Winamp 2.x reads ID3 on open); Qt Multimedia may refine later.
             routeVideoWindow(fileName);
             metaTitle = TagMetadata::displayTitle(fileName);
@@ -3419,6 +3645,11 @@ private:
     QAudioSink *audioSink = nullptr;
     QIODevice *audioSinkDevice = nullptr;
 #endif
+    Chiptune::Player *chiptunePlayer = nullptr;
+    bool chiptuneActive = false;
+    eq10_t chiptuneEqState[2] = {};
+    int chiptuneEqSampleRate = 0;
+    bool chiptuneEqReady = false;
     eq10_t eqState[2];     // EQ filter state per channel (stereo max)
     int eqSampleRate = 0;  // Current configured sample rate
     int eqChannels = 0;    // Current configured channel count
@@ -3659,9 +3890,9 @@ private:
     void handleGlobalHotkey(int action) {
         switch (action) {
         case GlobalHotkeys::PlayPause:
-            if (player && player->playbackState() == QMediaPlayer::PlayingState)
-                player->pause();
-            else if (player)
+            if (currentPlaybackState() == QMediaPlayer::PlayingState)
+                pausePlayback();
+            else
                 playOrResume(false);
             break;
         case GlobalHotkeys::Stop:
@@ -3818,10 +4049,10 @@ private:
         trayMenu->addSeparator();
         trayMenu->addAction("Previous Track", this, [this]() { playPrevious(); });
         QAction *playPauseAction = trayMenu->addAction("Play", this, [this]() {
-            if (player->playbackState() == QMediaPlayer::PlayingState) {
-                player->pause();
-            } else if (player->playbackState() == QMediaPlayer::PausedState) {
-                player->play();
+            if (currentPlaybackState() == QMediaPlayer::PlayingState) {
+                pausePlayback();
+            } else if (currentPlaybackState() == QMediaPlayer::PausedState) {
+                playOrResume(false);
             } else if (playlistWindow && playlistWindow->trackCount() > 0) {
                 playlistWindow->playCurrentTrack();
             }

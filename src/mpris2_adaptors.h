@@ -15,6 +15,7 @@
 #include <QApplication>
 #include <QMediaPlayer>
 #include <QMediaMetaData>
+#include "chiptune_player.h" 
 
 #if defined(QT_DBUS_LIB) && QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
 class Mpris2RootAdaptor : public QDBusAbstractAdaptor {
@@ -36,8 +37,10 @@ public:
     QString identity() const { return "Winamp"; }
     QStringList supportedUriSchemes() const { return {"file", "http", "https"}; }
     QStringList supportedMimeTypes() const {
-        return {"audio/mpeg", "audio/x-wav", "audio/ogg", "audio/flac", "audio/x-m4a", 
-                "audio/aac", "audio/opus", "audio/x-ms-wma"};
+        QStringList mimes = {"audio/mpeg", "audio/x-wav", "audio/ogg", "audio/flac", "audio/x-m4a",
+                             "audio/aac", "audio/opus", "audio/x-ms-wma"};
+        mimes.append(Chiptune::supportedMimeTypes());
+        return mimes;
     }
 
 public slots:
@@ -73,7 +76,14 @@ public:
 
     std::function<qint64()> trackLength, trackPosition;
     std::function<void(qint64)> seekTrack;
-    std::function<void()> playTrack, stopTrack;
+    std::function<void()> playTrack, pauseTrack, stopTrack;
+    std::function<QString()> playbackStatusOverride;
+    std::function<QVariantMap()> metadataOverride;
+
+    void notifyStateChanged() {
+        emitPropertyChanged("PlaybackStatus", playbackStatus());
+        emitPropertyChanged("Metadata", metadata());
+    }
 
     // Gapless playback swaps the QMediaPlayer that is actually playing.
     // Follow that object so status, metadata, and volume stay on the live one.
@@ -101,6 +111,11 @@ public:
     QAudioOutput *activeAudioOutput() const { return m_audioOutput; }
 
     QString playbackStatus() const {
+        if (playbackStatusOverride) {
+            const QString s = playbackStatusOverride();
+            if (!s.isEmpty())
+                return s;
+        }
         switch (m_player->playbackState()) {
             case QMediaPlayer::PlayingState: return "Playing";
             case QMediaPlayer::PausedState: return "Paused";
@@ -114,6 +129,11 @@ public:
     double maximumRate() const { return 1.0; }
 
     QVariantMap metadata() const {
+        if (metadataOverride) {
+            const QVariantMap custom = metadataOverride();
+            if (!custom.isEmpty())
+                return custom;
+        }
         QVariantMap map;
         QUrl source = waSource(m_player);
         const QString trackToken = source.isValid()
@@ -156,10 +176,10 @@ public:
 public slots:
     void Next();
     void Previous();
-    void Pause() { m_player->pause(); }
+    void Pause() { if (pauseTrack) pauseTrack(); else m_player->pause(); }
     void PlayPause() {
-        if (m_player->playbackState() == QMediaPlayer::PlayingState)
-            m_player->pause();
+        if (playbackStatus() == "Playing")
+            Pause();
         else
             Play();
     }

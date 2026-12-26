@@ -21,7 +21,7 @@ bool WinampWindow::modernVisible(const SkinControl &c) const {
     if (c.drawer == "rightdrawer" && !layout.rightOpen) return false;
     // Some scripts swap two buttons that occupy the same space.
     if (c.action == "PLAY" || c.action == "PAUSE") {
-        const bool playing = player->playbackState() == QMediaPlayer::PlayingState;
+        const bool playing = currentPlaybackState() == QMediaPlayer::PlayingState;
         if ((c.action == "PLAY") == playing) {
             for (const auto &other : layout.controls)
                 if (other.action == (playing ? "PAUSE" : "PLAY") &&
@@ -177,7 +177,7 @@ void WinampWindow::modernAction(SkinControl c, QPoint pos) {
     const auto &a = c.action;
     auto &layout = modernSkin.layout;
     if (a == "PLAY") playOrResume();
-    else if (a == "PAUSE") player->pause();
+    else if (a == "PAUSE") pausePlayback();
     else if (a == "STOP") stopPlayback();
     else if (a == "PREV") playPrevious();
     else if (a == "NEXT") playNext();
@@ -222,7 +222,7 @@ void WinampWindow::paintModern(QPainter &p) {
     p.fillRect(rect(), Qt::black);
     p.drawPixmap(rect(), modernSkin.getBitmap(layout.background));
     const bool showAvs = inlineAvs.enabled() && !inlineAvs.frame().isNull() &&
-                         player->playbackState() != QMediaPlayer::StoppedState;
+                         currentPlaybackState() != QMediaPlayer::StoppedState;
     const double progress = trackLengthMs() > 0 ? double(shownPosition()) / trackLengthMs() : 0.;
     for (int i = 0; i < layout.controls.size(); ++i) {
         const auto &c = layout.controls[i];
@@ -258,7 +258,7 @@ void WinampWindow::paintModern(QPainter &p) {
             if (showAvs) p.drawImage(r, inlineAvs.frame());
         } else if (c.tag == "vis") {
             if (layout.hasAvs && showAvs) continue;
-            const bool stopped = player->playbackState() == QMediaPlayer::StoppedState;
+            const bool stopped = currentPlaybackState() == QMediaPlayer::StoppedState;
             if (r.height() >= 80 && (stopped || !mediaChannels)) {
                 QString title = metaTitle.isEmpty() ? QFileInfo(currentFile).completeBaseName() : metaTitle;
                 if (title.isEmpty()) {

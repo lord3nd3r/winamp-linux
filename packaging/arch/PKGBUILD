@@ -17,6 +17,9 @@ depends=(
   'python'
   'zlib'
   'hicolor-icon-theme'
+  'libopenmpt'
+  'libgme'
+  'libsidplayfp'
 )
 makedepends=('cmake' 'ninja' 'pkgconf' 'qt6-tools' 'qt6-svg')
 options=('!debug')

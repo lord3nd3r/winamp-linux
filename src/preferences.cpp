@@ -516,7 +516,7 @@ QWidget *PreferencesDialog::createBookmarksPage() {
         QPushButton *removeBtn = new QPushButton("Remove", page);
         connect(addBtn, &QPushButton::clicked, this, [this, bmList]() {
             QString path = QFileDialog::getOpenFileName(this, "Add Bookmark", "",
-                "Audio Files (*.mp3 *.wav *.flac *.ogg *.m4a);;All Files (*)");
+                audioFileDialogFilter());
             if (!path.isEmpty()) {
                 QString title = QFileInfo(path).baseName();
                 BookmarkManager::instance().addBookmark(title, path);

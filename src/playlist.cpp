@@ -937,8 +937,7 @@ void PlaylistWindow::addFolderAsync(const QString &dirPath, bool autoPlay) {
     const auto scan = scanGeneration;
     const auto request = autoPlay ? ++autoplayGeneration : autoplayGeneration;
     QThread *thread = QThread::create([this, alive, dirPath, autoPlay, scan, request]() {
-        QDirIterator it(dirPath, {"*.mp3", "*.wav", "*.flac", "*.ogg", "*.m4a", "*.aac", "*.wma", "*.opus",
-                                 "*.avi", "*.mkv", "*.mp4", "*.m4v", "*.webm", "*.mov", "*.mpg", "*.mpeg", "*.wmv", "*.ogv"},
+        QDirIterator it(dirPath, mediaDirectoryFilters(),
                         QDir::Files, QDirIterator::Subdirectories);
         QStringList files;
         while (it.hasNext()) {
@@ -1812,8 +1811,8 @@ void PlaylistWindow::showAddMenu(QPoint globalPos) {
     
     QAction *selected = menu.exec(globalPos);
     if (selected == addFiles) {
-        QStringList files = QFileDialog::getOpenFileNames(this, "Add Files", QString(), 
-            kAudioFileFilter);
+        QStringList files = QFileDialog::getOpenFileNames(this, "Add Files", QString(),
+            audioFileDialogFilter());
         for (const QString &file : files) {
             if (!file.isEmpty()) {
                 addTrack(file);
@@ -2037,9 +2036,7 @@ void PlaylistWindow::showListMenu(QPoint globalPos) {
             
             QStringList queue;
             queue << musicPath;
-            QStringList filters;
-            filters << "*.mp3" << "*.flac" << "*.ogg" << "*.wav" << "*.m4a" 
-                   << "*.aac" << "*.wma" << "*.opus";
+            QStringList filters = audioDirectoryFilters();
             
             while (!queue.isEmpty() && allFiles.size() < numTracks * 10) {
                 QString currentDir = queue.takeFirst();

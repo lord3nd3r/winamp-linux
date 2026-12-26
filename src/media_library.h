@@ -45,10 +45,8 @@ public:
         
         fileModel->setRootPath(musicPath);
         
-        // Filter for audio files
-        QStringList filters;
-        filters << "*.mp3" << "*.flac" << "*.ogg" << "*.wav" << "*.m4a" << "*.aac" 
-                << "*.wma" << "*.opus" << "*.mp4" << "*.avi" << "*.mkv" << "*.mov" << "*.webm";
+        // Filter for audio/media files
+        QStringList filters = mediaDirectoryFilters();
         fileModel->setNameFilters(filters);
         fileModel->setNameFilterDisables(false); // Hide non-matching files
         

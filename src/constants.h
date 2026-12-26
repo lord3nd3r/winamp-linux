@@ -18,6 +18,7 @@
 #include <cstring>
 #include <utility>
 #include <zlib.h>
+#include "chiptune_player.h"
 
 // Product version — keep aligned with the release being cut (v1.5.2).
 // CMake project(VERSION) and WINAMP_VERSION_FULL must match this label.
@@ -38,6 +39,39 @@ inline constexpr const char *kAudioFileFilter =
     "Audio Files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.wma *.opus *.cue);;"
     "Video Files (*.avi *.mkv *.mp4 *.m4v *.webm *.mov *.mpg *.mpeg *.wmv *.ogv);;"
     "All Files (*)";
+
+static inline QStringList audioDirectoryFilters() {
+    QStringList filters = {
+        QStringLiteral("*.mp3"), QStringLiteral("*.wav"), QStringLiteral("*.flac"),
+        QStringLiteral("*.ogg"), QStringLiteral("*.m4a"), QStringLiteral("*.aac"),
+        QStringLiteral("*.wma"), QStringLiteral("*.opus")
+    };
+    filters.append(Chiptune::supportedGlobFilters());
+    return filters;
+}
+
+static inline QStringList mediaDirectoryFilters() {
+    QStringList filters = audioDirectoryFilters();
+    filters << QStringLiteral("*.avi") << QStringLiteral("*.mkv") << QStringLiteral("*.mp4")
+            << QStringLiteral("*.m4v") << QStringLiteral("*.webm") << QStringLiteral("*.mov")
+            << QStringLiteral("*.mpg") << QStringLiteral("*.mpeg") << QStringLiteral("*.wmv")
+            << QStringLiteral("*.ogv");
+    return filters;
+}
+
+static inline QString audioFileDialogFilter() {
+    const QString chipPatterns = Chiptune::fileDialogFilterPatterns();
+    QString audio = QStringLiteral("Audio Files (*.mp3 *.wav *.flac *.ogg *.m4a *.aac *.wma *.opus *.cue");
+    if (!chipPatterns.isEmpty())
+        audio += QLatin1Char(' ') + chipPatterns;
+    audio += QStringLiteral(");;");
+    if (!chipPatterns.isEmpty())
+        audio += QStringLiteral("Chiptune & Tracker Files (") + chipPatterns + QStringLiteral(");;");
+    audio += QStringLiteral(
+        "Video Files (*.avi *.mkv *.mp4 *.m4v *.webm *.mov *.mpg *.mpeg *.wmv *.ogv);;"
+        "All Files (*)");
+    return audio;
+}
 
 // Config file path helper
 static inline QString configPath() {
